@@ -163,24 +163,36 @@
         function submitFormBulk(formID) {
             var form = document.getElementById(formID);
             var upRow = $(form).attr('data-row');
+            var csrfName = $('meta[name="csrf-name"]').attr('content');
+            var csrfHash = $('meta[name="csrf-token"]').attr('content');
+            var csrfHeader = $('meta[name="csrf-header"]').attr('content') || 'X-CSRF-TOKEN';
 
             var formData = new FormData(form);
-            // ADD CSRF TOKEN (important for CI4)
-            formData.append(
-                $('meta[name="csrf-name"]').attr("content"),
-                $('meta[name="csrf-token"]').attr("content")
-            );
-            var done = false;
+            // REPLACE the token rendered inside the form, because CI4 regenerates
+            // it after every POST (the one in the form may already be outdated)
+            formData.delete(csrfName);
+            formData.append(csrfName, csrfHash);
             $.ajax({
                 url: $(form).prop('action'),
                 type: "POST",
                 data: formData,
+                headers: {
+                    [csrfHeader]: csrfHash
+                },
                 contentType: false,
                 cache: false,
                 processData: false,
-                success: function (data) {
+                success: function (data, textStatus, jqXHR) {
                     // $("#message").html(data);
                     $("#mess").show();
+
+                    // UPDATE CSRF TOKEN (CI4 sends the regenerated hash in the response header)
+                    var newHash = jqXHR.getResponseHeader(csrfHeader);
+                    if (newHash) {
+                        $('meta[name="csrf-token"]').attr('content', newHash);
+                        $('input[name="' + csrfName + '"]').val(newHash);
+                    }
+
                     var div = $("#" + upRow).html(data);
                     div.animate({opacity: '0.5'});
                     div.animate({opacity: '1'});

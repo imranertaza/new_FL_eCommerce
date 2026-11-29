@@ -276,11 +276,12 @@
                                     <p class="lh-sm">
                                         <small><?php echo product_id_by_rating($val['id'], '1'); ?></small>
                                     </p>
+                                    <?php if ($modules['box'] == '1') { ?>
                                     <label class="form-check-label">
                                         <input class="form-check-input box-checkbox" type="checkbox" name="box[]" oninput="shippingCharge()"  value="<?= $val['id']?>"  >
                                         Without Box
                                     </label>
-
+                                    <?php } ?>
                                 </div>
                             </div>
                             <div class="list-item-qty text-center bg-gray p-1 py-3 rounded-2 align-items-center d-flex flex-column pro-bg-check">
