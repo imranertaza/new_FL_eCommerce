@@ -2342,3 +2342,15 @@ function sliderArray()
 
     return $slider_data;
 }
+
+/**
+ * Check whether the current session has an authenticated admin user.
+ *
+ * @return bool
+ */
+function checkAdminLogin(): bool
+{
+    $session = newSession();
+
+    return $session->get('isLoggedInEcAdmin') === true && !empty($session->get('adUserId'));
+}
