@@ -48,6 +48,8 @@ $routes->get('schedule-view/(:num)', 'Section::view/$1');
 $routes->get('/admin', 'Admin\Login::index');
 $routes->post('/admin_login_action', 'Admin\Login::login_action');
 $routes->get('/admin_logout', 'Admin\Login::logout');
+
+$routes->group('', ['filter' => 'adminAuth'], static function ($routes) {
 $routes->get('/admin_dashboard', 'Admin\Dashboard::index');
 
 //Attribute_group
@@ -436,6 +438,7 @@ $routes->post('banner_section_create_action', 'Admin\BannerSection::bannerSectio
 $routes->get('banner_section_view/(:num)', 'Admin\BannerSection::bannerSectionView/$1');
 $routes->post('banner_section_update_action', 'Admin\BannerSection::bannerSectionUpdateAction');
 $routes->get('banner_section_delete/(:num)', 'Admin\BannerSection::delete/$1');
+});
 
 //login routes
 $routes->get('/register', 'Login::register');
@@ -513,8 +516,8 @@ $routes->get('/oisbizcraft_action', 'OisbizcraftController::oisbizcraft_action',
 $routes->post('/oisbizcraft-notification', 'OisbizcraftController::notification_webhook');
 $routes->get('/oisbizcraft-success', 'OisbizcraftController::success');
 
-$routes->get('stripe/(:num)', 'Admin\Payment\Stripe::settings/$1');
-$routes->post('stripe_update_action', 'Admin\Payment\Stripe::update_action', ['filter' => 'throttle:20,1']);
+$routes->get('stripe/(:num)', 'Admin\Payment\Stripe::settings/$1', ['filter' => 'adminAuth']);
+$routes->post('stripe_update_action', 'Admin\Payment\Stripe::update_action', ['filter' => ['adminAuth', 'throttle:20,1']]);
 
 //pages routes
 $routes->get('/about', 'Pages\Pages::about');
@@ -523,6 +526,7 @@ $routes->post('/contact_form_action', 'Pages\Pages::contact_action', ['filter' =
 $routes->get('/page/(:any)', 'Pages\Pages::page/$1');
 
 //products routes
+$routes->get('/products/search', 'Products::search');
 $routes->get('/detail/(:num)', 'Products\Products::detail/$1');
 $routes->get('/product-not-found', 'Products\Products::product_not_found');
 $routes->post('/review', 'Products\Products::review');
@@ -563,8 +567,8 @@ $routes->get('/offers', 'Offers::index');
 $routes->get('/offers-view/(:any)', 'Offers::view/$1');
 
 //ajax controller
-$routes->post('/get_state', 'Admin\Ajax::get_state');
-$routes->post('/get_zone_value', 'Admin\Ajax::get_zone_value');
+$routes->post('/get_state', 'Admin\Ajax::get_state', ['filter' => 'adminAuth']);
+$routes->post('/get_zone_value', 'Admin\Ajax::get_zone_value', ['filter' => 'adminAuth']);
 
 $routes->get('/image-resize/(:any)/(:any)/(:any)', 'Image::resize/$1/$2/$3');
 
