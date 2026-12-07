@@ -83,6 +83,15 @@ class Image_processing
      */
     public function product_image_upload($file, $dir)
     {
+        helper('Global');
+
+        $allowedMimes = ['image/jpg', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+        $allowedExts  = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
+
+        if (!validateUploadedFile($file, $allowedMimes, $allowedExts, 10240)) {
+            throw new \RuntimeException('Invalid image file upload.');
+        }
+
         $namePic = $file->getRandomName();
         $file->move($dir, $namePic);
         return 'pro_' . $file->getName();

@@ -997,7 +997,7 @@ function order_email_template($orderId)
     $view = '';
     $view .= "<div style='width:680px'>
     <style>
-        .logo-css { margin-bottom:20px; border:none; }
+        .logo-css { margin-bottom:20px; border:none; width:250px; }
     </style>
     <a href='#' title='{$titleStore}' target='_blank'>
         {$logo}
@@ -2353,4 +2353,122 @@ function checkAdminLogin(): bool
     $session = newSession();
 
     return $session->get('isLoggedInEcAdmin') === true && !empty($session->get('adUserId'));
+}
+
+/**
+ * Validate a single UploadedFile instance against allowed MIME types, extensions, and max size (KB).
+ *
+ * @param mixed $file
+ * @param array<int, string> $allowedMimes
+ * @param array<int, string> $allowedExts
+ * @param int $maxSizeKb
+ * @return bool
+ */
+function validateUploadedFile($file, array $allowedMimes, array $allowedExts, int $maxSizeKb = 5120): bool
+{
+    if (!($file instanceof \CodeIgniter\HTTP\Files\UploadedFile)) {
+        return false;
+    }
+
+    if (!$file->isValid() || $file->hasMoved()) {
+        return false;
+    }
+
+    if ($file->getSize() <= 0 || ($file->getSize() / 1024) > $maxSizeKb) {
+        return false;
+    }
+
+    $mime = strtolower((string) $file->getMimeType());
+    $guessedExt = strtolower((string) $file->guessExtension());
+    $clientExt = strtolower((string) $file->getClientExtension());
+
+    if (!in_array($mime, $allowedMimes, true)) {
+        return false;
+    }
+
+    if (!in_array($guessedExt, $allowedExts, true) || !in_array($clientExt, $allowedExts, true)) {
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * Validate optional/required uploaded files on a request using CI4 Validation rules and file extension/MIME checks.
+ *
+ * @param \CodeIgniter\HTTP\IncomingRequest $request
+ * @param array<string, array{label:string, type:string, max_size?:int}> $fieldSpecs
+ * @param string|null $errorHtml
+ * @return bool
+ */
+function validateRequestFiles($request, array $fieldSpecs, ?string &$errorHtml = null): bool
+{
+    $errorHtml = null;
+    $rules = [];
+    $filesToCheck = [];
+
+    $presets = [
+        'image' => [
+            'mimes' => ['image/jpg', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+            'exts'  => ['jpg', 'jpeg', 'png', 'webp', 'gif'],
+            'max'   => 5120,
+        ],
+        'pdf' => [
+            'mimes' => ['application/pdf'],
+            'exts'  => ['pdf'],
+            'max'   => 10240,
+        ],
+    ];
+
+    foreach ($fieldSpecs as $field => $spec) {
+        $type = $spec['type'] ?? 'image';
+        $preset = $presets[$type] ?? $presets['image'];
+        $maxKb = (int) ($spec['max_size'] ?? $preset['max']);
+        $label = $spec['label'] ?? $field;
+
+        $multi = $request->getFileMultiple($field);
+        $files = $multi ?: [$request->getFile($field)];
+
+        $hasAttempt = false;
+        foreach ($files as $file) {
+            if ($file !== null && $file->getError() !== UPLOAD_ERR_NO_FILE) {
+                $hasAttempt = true;
+                $filesToCheck[] = [
+                    'file'  => $file,
+                    'label' => $label,
+                    'mimes' => $preset['mimes'],
+                    'exts'  => $preset['exts'],
+                    'max'   => $maxKb,
+                ];
+            }
+        }
+
+        if ($hasAttempt) {
+            $mimeList = implode(',', $preset['mimes']);
+            $extList  = implode(',', $preset['exts']);
+            $rules[$field] = [
+                'label' => $label,
+                'rules' => "uploaded[{$field}]|max_size[{$field},{$maxKb}]|mime_in[{$field},{$mimeList}]|ext_in[{$field},{$extList}]",
+            ];
+        }
+    }
+
+    if (!empty($rules)) {
+        $fileValidation = \Config\Services::validation();
+        $fileValidation->setRules($rules);
+        if (!$fileValidation->withRequest($request)->run()) {
+            $errorHtml = $fileValidation->listErrors();
+            return false;
+        }
+    }
+
+    foreach ($filesToCheck as $item) {
+        if (!validateUploadedFile($item['file'], $item['mimes'], $item['exts'], $item['max'])) {
+            $allowed = implode(', ', $item['exts']);
+            $errorHtml = '<ul><li>' . esc($item['label']) . ' must be a valid file (' . esc($allowed) . ') up to ' . $item['max'] . ' KB.</li></ul>';
+            return false;
+        }
+    }
+
+    return true;
 }

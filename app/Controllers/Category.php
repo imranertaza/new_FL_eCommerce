@@ -27,6 +27,7 @@ class Category extends BaseController {
      * @return void
      */
     public function index($cat_id){
+        $cat_id = (int) $cat_id;
         $settings = get_settings();
 
         //category exist check
@@ -36,8 +37,8 @@ class Category extends BaseController {
             return redirect()->to('category-not-found');
         }
 
-
-        $categoryWhere = !empty($this->request->getGetPost('category'))? 'category_id = '.$this->request->getGetPost('category'): 'category_id = '.$cat_id;
+        $requestedCategoryId = (int) $this->request->getGetPost('category');
+        $categoryId = ($requestedCategoryId > 0) ? $requestedCategoryId : $cat_id;
 
         $data['optionval'] = array();
         $data['brandval'] = array();
@@ -46,8 +47,11 @@ class Category extends BaseController {
 
         $limit = $settings['category_product_limit'];
 
-        $where = "$categoryWhere ";
-        $data['products'] = $this->categoryproductsModel->where($where)->orderBy('cc_products.product_id','DESC')->query()->paginate($limit);
+        $data['products'] = $this->categoryproductsModel
+            ->where('cc_product_to_category.category_id', $categoryId)
+            ->orderBy('cc_products.product_id', 'DESC')
+            ->query()
+            ->paginate($limit);
         $data['pager'] = $this->categoryproductsModel->pager;
         $data['links'] = $data['pager']->links('default','custome_link');
         $data['totalPro'] = $data['pager']->getTotal();
@@ -60,7 +64,11 @@ class Category extends BaseController {
         $data['description'] = $settings['meta_description'];
         $data['title'] = get_data_by_id('category_name','cc_product_category','prod_cat_id',$cat_id);
 
-        $productsArr = $this->categoryproductsModel->where($where)->orderBy('cc_products.product_id','DESC')->query()->findAll();
+        $productsArr = $this->categoryproductsModel
+            ->where('cc_product_to_category.category_id', $categoryId)
+            ->orderBy('cc_products.product_id', 'DESC')
+            ->query()
+            ->findAll();
 
         $filter = $this->filter->getSettings($productsArr);
         $data['price'] = $filter->product_array_by_price_range();

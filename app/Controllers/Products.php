@@ -27,185 +27,415 @@ class Products extends BaseController {
      * @description This method provides product search page view
      * @return void
      */
-    public function search(){
-        $cat_id = $this->request->getGetPost('cat');
-        $keyword = $this->request->getGetPost('keywordTop');
+
+
+public function search(){
+        // ==========================================
+        // 1. GET REQUEST PARAMETERS
+        // ==========================================
+
+        $cat_id = (int) $this->request->getGetPost('cat');
+
+        $requestedCategoryId = (int) $this->request->getGetPost('category');
+
+        $categoryId = ($requestedCategoryId > 0)
+            ? $requestedCategoryId
+            : $cat_id;
+
+        $keyword = trim((string) $this->request->getGetPost('keywordTop'));
+
         $data['top_category'] = $cat_id;
         $data['keywordTop'] = $keyword;
         $data['keywordSearch'] = $keyword;
+
         $settings = get_settings();
 
-        $lemit = !empty($this->request->getGetPost('show'))?$this->request->getGetPost('show'):$settings['category_product_limit'];
+        // ==========================================
+        // 2. PAGINATION LIMIT
+        // ==========================================
 
-        $shortBy = !empty($this->request->getGetPost('shortBy'))?$this->request->getGetPost('shortBy'):'';
+        $limitInput = $this->request->getGetPost('show');
 
-        if ($shortBy == 'price_asc'){
-            $shortBy = "`cc_products.price` ASC";
-        }elseif($shortBy == 'price_desc'){
-            $shortBy = "`cc_products.price` DESC";
-        }else{
-            $shortBy = "`cc_products.product_id` DESC";
+        $limit = (int) (
+            !empty($limitInput)
+                ? $limitInput
+                : ($settings['category_product_limit'] ?? 12)
+        );
+
+        $lemit = max(1, min($limit, 100));
+
+        // ==========================================
+        // 3. SORTING (WHITELIST)
+        // ==========================================
+
+        $sortInput = $this->request->getGetPost('shortBy');
+
+        $sortOptions = [
+            'name'       => ['cc_products.name', 'ASC'],
+            'price_asc'  => ['cc_products.price', 'ASC'],
+            'price_desc' => ['cc_products.price', 'DESC'],
+        ];
+
+        if (isset($sortOptions[$sortInput])) {
+            $sortBy = $sortOptions[$sortInput];
+        } else {
+            $sortBy = ['cc_products.product_id', 'DESC'];
         }
 
-        $categoryId = !empty($this->request->getGetPost('category'))? $this->request->getGetPost('category'): $cat_id;
-        $categoryWhere = !empty($this->request->getGetPost('category'))? 'category_id = '.$this->request->getGetPost('category'): 'category_id = '.$cat_id;
+        // ==========================================
+        // 4. FILTER INPUTS
+        // ==========================================
 
-
-        $brand = explode(',', $this->request->getGetPost('manufacturer')?? '');
-        $options = explode(',', $this->request->getGetPost('option')?? '');
-        $price = explode(',', $this->request->getGetPost('price')?? '');
-        $rating = explode(',', $this->request->getGetPost('rating')?? '');
-
-        $data['optionval'] = array();
-        if(empty($this->request->getGetPost('option'))) {
-            $allOption = '1=1';
-        }else {
-            $optionWhere ='';
-            foreach ($options as $valOp){
-                $optionWhere .= 'option_value_id = '.$valOp. ' OR ';
+        $parseIds = function ($value) {
+            if (!is_string($value) || $value === '') {
+                return [];
             }
-            $countOption = array();
-            foreach ($options as  $key => $valOp){
-                $optId = get_data_by_id('option_id','cc_product_option','option_value_id',$valOp);
-                $arr = $optId;
-                array_push($countOption,$arr);
+
+            $ids = array_map('intval', explode(',', $value));
+
+            $ids = array_filter($ids, function ($id) {
+                return $id > 0;
+            });
+
+            return array_values(array_unique($ids));
+        };
+
+        $brand = $parseIds(
+            $this->request->getGetPost('manufacturer')
+        );
+
+        $options = $parseIds(
+            $this->request->getGetPost('option')
+        );
+
+        $rating = $parseIds(
+            $this->request->getGetPost('rating')
+        );
+
+        // ==========================================
+        // 5. PRICE FILTER
+        // ==========================================
+
+        $price = [];
+
+        $priceInput = $this->request->getGetPost('price');
+
+        if (is_string($priceInput) && $priceInput !== '') {
+
+            $priceParts = explode(',', $priceInput);
+
+            if (
+                count($priceParts) >= 2 &&
+                is_numeric($priceParts[0]) &&
+                is_numeric($priceParts[1])
+            ) {
+                $minPrice = (float) $priceParts[0];
+                $maxPrice = (float) $priceParts[1];
+
+                if (
+                    $minPrice >= 0 &&
+                    $maxPrice >= $minPrice
+                ) {
+                    $price = [$minPrice, $maxPrice];
+                }
+            }
+        }
+
+        // ==========================================
+        // 6. VIEW FILTER VALUES
+        // ==========================================
+
+        $data['optionval'] = $options;
+        $data['brandval'] = $brand;
+        $data['ratingval'] = $rating;
+
+        // ==========================================
+        // 7. MODEL SELECTION
+        // ==========================================
+
+        $searchModel = ($categoryId > 0)
+            ? 'categoryproductsModel'
+            : 'productsSearchModel';
+
+        // ==========================================
+        // 8. REUSABLE SAFE FILTER FUNCTION
+        // ==========================================
+
+        $applyFilters = function ($builder, $includeKeyword = true) use (
+            $categoryId,
+            $brand,
+            $rating,
+            $price,
+            $keyword
+        ) {
+
+            // Category
+            if ($categoryId > 0) {
+                $builder->where('cc_product_to_category.category_id', $categoryId);
             }
 
-            $allOption = '('.rtrim($optionWhere, ' OR ').')';
-            $data['optionval'] = $options;
-        }
-
-        $data['brandval'] = array();
-        $manufacturer = $this->request->getGetPost('manufacturer');
-        if(empty($this->request->getGetPost('manufacturer'))){
-            $allbrand ='1=1';
-        }else {
-            $brandWhere ='';
-            foreach ($brand as $valBr){
-                $brandWhere .= 'brand_id = '.$valBr. ' OR ';
+            // Manufacturer / Brand
+            if (!empty($brand)) {
+                $builder->whereIn('cc_products.brand_id', $brand);
             }
-            $allbrand = '('.rtrim($brandWhere, ' OR ').')';
-            $data['brandval'] = $brand;
-        }
 
-        if(empty($this->request->getGetPost('price'))) {
-            $firstPrice = '1=1';
-            $lastPrice = '1=1';
-        }else {
-            $firstPrice = 'cc_products.price >= '.$price[0];
-            $lastPrice = 'cc_products.price <= '.$price[1];
-        }
-
-
-        $data['ratingval'] = array();
-        if(empty($this->request->getGetPost('rating'))){
-            $allrating ='1=1';
-        }else {
-            $ratingWhere ='';
-            foreach ($rating as $valRati){
-                $ratingWhere .= 'average_feedback = '.$valRati. ' OR ';
+            // Rating
+            if (!empty($rating)) {
+                $builder->whereIn('cc_products.average_feedback', $rating);
             }
-            $allrating = '('.rtrim($ratingWhere, ' OR ').')';
-            $data['ratingval'] = $rating;
+
+            // Price
+            if (!empty($price)) {
+
+                $builder->where(
+                    'cc_products.price >=',
+                    $price[0]
+                );
+
+                $builder->where(
+                    'cc_products.price <=',
+                    $price[1]
+                );
+            }
+
+            // Keyword
+            if ($includeKeyword && !empty($keyword)) {
+                $builder->like('cc_products.name', $keyword);
+            }
+
+            return $builder;
+        };
+
+        // ==========================================
+        // 9. OPTION FILTER IDS
+        // ==========================================
+
+        $countOption = [];
+
+        if (!empty($options)) {
+
+            foreach ($options as $valOp) {
+
+                $optId = get_data_by_id(
+                    'option_id',
+                    'cc_product_option',
+                    'option_value_id',
+                    $valOp
+                );
+
+                if (!empty($optId)) {
+
+                    // Supports a single returned option_id
+                    $countOption[] = (int) $optId;
+                }
+            }
+
+            $countOption = array_values(
+                array_unique($countOption)
+            );
         }
 
-        $where = "$categoryWhere AND $allOption AND $allbrand AND $allrating AND $firstPrice AND $lastPrice";
+        // ==========================================
+        // 10. PRODUCT SEARCH
+        // ==========================================
 
-        if (empty($cat_id)){
-            $where = "$allOption AND $allbrand AND $allrating AND $firstPrice AND $lastPrice";
-        }
+        $data['products'] = [];
 
-        $searchModel = empty($cat_id) ? 'productsSearchModel' : 'categoryproductsModel';
+        if ($categoryId > 0 || !empty($keyword)) {
 
+            $builder = $this->$searchModel;
 
-        $productsArr = array();
-        $data['products'] = array();
+            if (!empty($options)) {
 
-        if (!empty($categoryId)) {
-            if (empty($this->request->getGetPost('option'))) {
-                $data['products'] = $this->$searchModel->where($where)->query()->orderBy($shortBy)->paginate($lemit);
+                $builder->all_join();
+                $builder->whereIn('cc_product_option.option_value_id', $options);
+
+                if (!empty($countOption)) {
+
+                    $builder->having(
+                        'COUNT(DISTINCT cc_product_option.option_id) >=',
+                        count($countOption)
+                    );
+                } else {
+
+                    // No valid option IDs found
+                    $builder->where('1 =', 0);
+                }
             } else {
-                $data['products'] = $this->$searchModel->where($where)->all_join()->having('COUNT(cc_products.product_id) >=', count(array_unique($countOption)))->orderBy($shortBy)->paginate($lemit);
+
+                $builder->query();
+            }
+
+            $applyFilters($builder);
+
+            $data['products'] = $builder
+                ->orderBy($sortBy[0], $sortBy[1])
+                ->paginate($lemit);
+        }
+
+        // ==========================================
+        // 11. GET PRODUCTS FOR FILTER SIDEBAR
+        // ==========================================
+
+        $productsArr = [];
+        $productsBas = [];
+
+        if ($categoryId > 0 || !empty($keyword)) {
+
+            // Base query without manufacturer filter
+            $baseBuilder = $this->$searchModel->query();
+
+            if ($categoryId > 0) {
+                $baseBuilder->where('cc_product_to_category.category_id', $categoryId);
+            }
+
+            if (!empty($keyword)) {
+                $baseBuilder->like('cc_products.name', $keyword);
+            }
+
+            $productsBas = $baseBuilder->findAll();
+
+            if (!empty($brand)) {
+                // Query with active manufacturer filter
+                $filterBuilder = $this->$searchModel->query();
+
+                if ($categoryId > 0) {
+                    $filterBuilder->where('cc_product_to_category.category_id', $categoryId);
+                }
+
+                if (!empty($keyword)) {
+                    $filterBuilder->like('cc_products.name', $keyword);
+                }
+
+                $filterBuilder->whereIn('cc_products.brand_id', $brand);
+
+                $productsArr = $filterBuilder->findAll();
+            } else {
+                $productsArr = $productsBas;
             }
         }
 
-
-
-        if (!empty($keyword)){
-            if(empty($this->request->getGetPost('option'))) {
-                $data['products'] = $this->$searchModel->where($where)->like('cc_products.name', $keyword)->query()->orderBy($shortBy)->paginate($lemit);
-            }else{
-                $data['products'] = $this->$searchModel->where($where)->like('cc_products.name', $keyword)->all_join()->orderBy($shortBy)->paginate($lemit);
-            }
-        }
-
+        // ==========================================
+        // 12. PAGINATION
+        // ==========================================
 
         if (!empty($data['products'])) {
+
             $data['pager'] = $this->$searchModel->pager;
-            $data['links'] = $data['pager']->links('default', 'custome_link');
+
+            $data['links'] = $data['pager']->links(
+                'default',
+                'custome_link'
+            );
+
             $data['totalPro'] = $data['pager']->getTotal();
-        }else {
+
+        } else {
+
             $data['pager'] = '';
             $data['links'] = '';
-            $data['totalPro'] = '0';
+            $data['totalPro'] = 0;
         }
 
-
-        if (!empty($cat_id)) {
-            if (empty($manufacturer)) {
-                $productsArr = $this->$searchModel->where($categoryWhere)->query()->findAll();
-            }else{
-                $productsArr = $this->$searchModel->where($categoryWhere)->where($allbrand)->query()->findAll();
-                $productsArrCatBas = $this->$searchModel->where($categoryWhere)->query()->findAll();
-            }
-
-        }else{
-            if (empty($manufacturer)) {
-                if(!empty($keyword)) {
-                    $productsArr = $this->$searchModel->like('cc_products.name', $keyword)->query()->findAll();
-                }
-            }else{
-                $productsArr = $this->$searchModel->where($allbrand)->like('cc_products.name', $keyword)->query()->findAll();
-                //make search base query
-                $productsBas = $this->$searchModel->like('cc_products.name', $keyword)->query()->findAll();
-            }
-        }
+        // ==========================================
+        // 13. FILTER SIDEBAR
+        // ==========================================
 
         $filter = $this->filter->getSettings($productsArr);
+
         $data['price'] = $filter->product_array_by_price_range();
-        $data['optionView'] = $filter->product_array_by_options($data['optionval']);
-        $data['brandView'] = $filter->product_array_by_brand($data['brandval']);
-        $data['ratingView'] = $filter->product_array_by_rating_view($data['ratingval']);
+
+        $data['optionView'] = $filter->product_array_by_options(
+            $data['optionval']
+        );
+
+        $data['brandView'] = $filter->product_array_by_brand(
+            $data['brandval']
+        );
+
+        $data['ratingView'] = $filter->product_array_by_rating_view(
+            $data['ratingval']
+        );
+
         $data['productsArr'] = $productsArr;
 
-        if (!empty($manufacturer) && !empty($cat_id)) {
-            $data['brandView'] = $filter->getSettings($productsArrCatBas)->product_array_by_brand($data['brandval']);
+        // Manufacturer filter should display all available brands
+        // in the current category/search results.
+
+        if (!empty($brand)) {
+
+            $baseFilter = $this->filter->getSettings($productsBas);
+
+            $data['brandView'] = $baseFilter->product_array_by_brand(
+                $data['brandval']
+            );
         }
 
-        if (!empty($manufacturer) && !empty($keyword)) {
-            $data['brandView'] = $filter->getSettings($productsBas)->product_array_by_brand($data['brandval']);
+        // ==========================================
+        // 14. PRICE VIEW
+        // ==========================================
+
+        $data['searchPrice'] = $price[0] ?? '';
+
+        $data['fstprice'] = $price[0]
+            ?? ($data['price']['minPrice'] ?? 0);
+
+        $data['lstPrice'] = $price[1]
+            ?? ($data['price']['maxPrice'] ?? 0);
+
+        // ==========================================
+        // 15. CATEGORY DATA
+        // ==========================================
+
+        $table = DB()->table('cc_product_category');
+
+        $data['parent_Cat'] = [];
+
+        if ($cat_id > 0) {
+
+            $data['parent_Cat'] = $table
+                ->where('parent_id', $cat_id)
+                ->where('status', '1')
+                ->get()
+                ->getResult();
         }
 
-        $data['searchPrice'] = !empty($price[0]) ? $price[0] : '';
-        $data['fstprice'] = !empty($price[0]) ? $price[0] : $data['price']['minPrice'];
-        $data['lstPrice'] = !empty($price[1]) ? $price[1] : $data['price']['maxPrice'];
-
         $table = DB()->table('cc_product_category');
-        $data['parent_Cat'] = $table->where('parent_id',$cat_id)->where('status','1')->get()->getResult();
 
-        $table = DB()->table('cc_product_category');
-        $data['main_Cat'] = $table->where('parent_id',null)->get()->getResult();
+        $data['main_Cat'] = $table
+            ->where('parent_id', null)
+            ->get()
+            ->getResult();
 
+        // ==========================================
+        // 16. PAGE META DATA
+        // ==========================================
 
         $data['prod_cat_id'] = $cat_id;
+
         $data['page_title'] = 'Category products';
 
         $data['keywords'] = $settings['meta_keyword'];
+
         $data['description'] = $settings['meta_description'];
-        $data['title'] = (!empty($cat_id))?get_data_by_id('category_name','cc_product_category','prod_cat_id',$cat_id):'Search';
 
+        $data['title'] = !empty($cat_id)
+            ? get_data_by_id(
+                'category_name',
+                'cc_product_category',
+                'prod_cat_id',
+                $cat_id
+            )
+            : 'Search';
 
-        echo view('Theme/'.$settings['Theme'].'/Category/index',$data);
+        // ==========================================
+        // 17. LOAD VIEW
+        // ==========================================
+
+        echo view(
+            'Theme/' . $settings['Theme'] . '/Category/index',
+            $data
+        );
     }
 
 

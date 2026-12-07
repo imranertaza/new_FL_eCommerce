@@ -16,7 +16,7 @@ class ProductsSearchModel extends Model {
     }
 
     public function all_join(){
-        return $this->select('cc_products.*,cc_product_option.option_value_id ')->join('cc_product_option','cc_product_option.product_id = cc_products.product_id')->where('cc_products.status','Active')->groupBy('product_id');
+        return $this->select('cc_products.*,cc_product_option.option_value_id ')->join('cc_product_option','cc_product_option.product_id = cc_products.product_id')->where('cc_products.status','Active')->groupBy('cc_products.product_id');
     }
 
 
