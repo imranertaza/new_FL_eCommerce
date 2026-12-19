@@ -117,7 +117,7 @@
                                                     </div>
                                                     <div class="form-group mb-2">
                                                         <label class="small font-weight-bold mb-1">Qty</label>
-                                                        <input type="number" name="quantity" class="form-control form-control-sm" value="18" min="0">
+                                                        <input type="number" name="quantity" class="form-control form-control-sm" value="18" min="1" step="1">
                                                     </div>
                                                 </div>
 

@@ -498,7 +498,7 @@
                     "' ><input type='hidden' name='option[]' value='" + option_id +
                     "' ><select name='opValue[]' id='valId_" + new_chq_no +
                     "' style='padding: 3px;' onchange='valueCreate(this,"+option_id+","+new_chq_no+")' required><option value=''>Please select</option><option value='create'>Add Option</option>" + data +
-                    "</select><select name='subtract[]' style='padding: 3px;'><option value='plus'>Plus</option><option value='minus'>Minus</option></select><input type='number' placeholder='Quantity' name='qty[]' required> <input type='number' placeholder='Price' name='price_op[]' required> <a href='javascript:void(0)' onclick='remove_option(this)' class='btn btn-sm btn-danger' style='margin-top: -5px;'>X</a></div>";
+                    "</select><select name='subtract[]' style='padding: 3px;'><option value='plus'>Plus</option><option value='minus'>Minus</option></select><input type='number' placeholder='Quantity' name='qty[]' min='1' step='1' required> <input type='number' placeholder='Price' name='price_op[]' required> <a href='javascript:void(0)' onclick='remove_option(this)' class='btn btn-sm btn-danger' style='margin-top: -5px;'>X</a></div>";
 
                 $('#' + id).append(new_input);
                 $('#total_chq').val(new_chq_no);
