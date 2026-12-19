@@ -883,6 +883,28 @@ Return ONLY the JSON. Do not add any extra text, explanation, or markdown." . $m
         }
     }
     /**
+     * Build shared product validation rules, including option quantities (>= 1) when options are submitted.
+     */
+    private function buildProductValidationRules(array &$data): array
+    {
+        $rules = [
+            'pro_name'  => ['label' => 'Name', 'rules' => 'required'],
+            'model'     => ['label' => 'Model', 'rules' => 'required'],
+            'categorys' => ['label' => 'Category', 'rules' => 'required'],
+            'price'     => ['label' => 'Price', 'rules' => 'required'],
+            'quantity'  => ['label' => 'Quantity', 'rules' => 'required|is_natural_no_zero'],
+        ];
+
+        $qtyInput = $this->request->getPost('qty[]');
+        if (is_array($qtyInput) && !empty($qtyInput)) {
+            $data['qty'] = $qtyInput;
+            $rules['qty.*'] = ['label' => 'Option Quantity', 'rules' => 'required|is_natural_no_zero'];
+        }
+
+        return $rules;
+    }
+
+    /**
      * @description This method provides product create action
      * @return RedirectResponse
      */
@@ -897,13 +919,7 @@ Return ONLY the JSON. Do not add any extra text, explanation, or markdown." . $m
         $data['price'] = $this->request->getPost('price');
         $data['quantity'] = $this->request->getPost('quantity');
 
-        $this->validation->setRules([
-            'pro_name' => ['label' => 'Name', 'rules' => 'required'],
-            'model' => ['label' => 'Model', 'rules' => 'required'],
-            'categorys' => ['label' => 'Category', 'rules' => 'required'],
-            'price' => ['label' => 'Price', 'rules' => 'required'],
-            'quantity' => ['label' => 'Quantity', 'rules' => 'required|is_natural_no_zero'],
-        ]);
+        $this->validation->setRules($this->buildProductValidationRules($data));
 
         if ($this->validation->run($data) == FALSE) {
             $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $this->validation->listErrors() . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');
@@ -1451,13 +1467,7 @@ Return ONLY the JSON. Do not add any extra text, explanation, or markdown." . $m
         $data['price'] = $this->request->getPost('price');
         $data['quantity'] = $this->request->getPost('quantity');
 
-        $this->validation->setRules([
-            'pro_name' => ['label' => 'Name', 'rules' => 'required'],
-            'model' => ['label' => 'Model', 'rules' => 'required'],
-            'categorys' => ['label' => 'Category', 'rules' => 'required'],
-            'price' => ['label' => 'Price', 'rules' => 'required'],
-            'quantity' => ['label' => 'Quantity', 'rules' => 'required|is_natural_no_zero'],
-        ]);
+        $this->validation->setRules($this->buildProductValidationRules($data));
 
         if ($this->validation->run($data) == FALSE) {
             $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $this->validation->listErrors() . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');

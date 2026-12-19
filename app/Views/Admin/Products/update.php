@@ -293,7 +293,7 @@
                                                                     </select><select name='subtract[]' style='padding: 3px;'>
                                                                         <option value='plus' <?php echo ($val->subtract == null) ? 'selected' : ''; ?>>Plus</option>
                                                                         <option value='minus' <?php echo ($val->subtract != null) ? 'selected' : ''; ?>>Minus</option>
-                                                                    </select><input type='number' placeholder='Quantity' name='qty[]' value='<?php echo $val->quantity; ?>' required> <input type='number' placeholder='Price' name='price_op[]' value='<?php echo $val->price; ?>' required> <a href='javascript:void(0)' onclick='remove_option(this)' class='btn btn-sm btn-danger' style='margin-top: -5px;'>X</a></div>
+                                                                    </select><input type='number' placeholder='Quantity' name='qty[]' min='1' step='1' value='<?php echo $val->quantity; ?>' required> <input type='number' placeholder='Price' name='price_op[]' value='<?php echo $val->price; ?>' required> <a href='javascript:void(0)' onclick='remove_option(this)' class='btn btn-sm btn-danger' style='margin-top: -5px;'>X</a></div>
                                                             <?php } ?>
                                                         </div>
                                                         <input type="hidden" value="1" id="total_chq">
@@ -596,7 +596,7 @@
                     "' ><input type='hidden' name='option[]' value='" + option_id +
                     "' ><select name='opValue[]' id='valId_new_" + new_chq_no +
                     "' style='padding: 3px;' onchange='valueCreate(this," + option_id + ",\"new_" + new_chq_no + "\")' required><option value=''>Please select</option><option value='create'>Add Option</option>" + data +
-                    "</select><select name='subtract[]' style='padding: 3px;'><option value='plus'>Plus</option><option value='minus'>Minus</option></select><input type='number' placeholder='Quantity' name='qty[]' required> <input type='number' placeholder='Price' name='price_op[]' required> <a href='javascript:void(0)' onclick='remove_option(this)' class='btn btn-sm btn-danger' style='margin-top: -5px;'>X</a></div>";
+                    "</select><select name='subtract[]' style='padding: 3px;'><option value='plus'>Plus</option><option value='minus'>Minus</option></select><input type='number' placeholder='Quantity' name='qty[]' min='1' step='1' required> <input type='number' placeholder='Price' name='price_op[]' required> <a href='javascript:void(0)' onclick='remove_option(this)' class='btn btn-sm btn-danger' style='margin-top: -5px;'>X</a></div>";
 
                 $('#' + id).append(new_input);
                 $('#total_chq').val(new_chq_no);
