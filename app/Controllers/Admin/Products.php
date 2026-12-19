@@ -795,6 +795,17 @@ Return ONLY the JSON. Do not add any extra text, explanation, or markdown." . $m
             ]);
         }
 
+        $fileError = null;
+        if (!validateRequestFiles($this->request, [
+            'image' => ['label' => 'Product Image', 'type' => 'image'],
+        ], $fileError)) {
+            return $this->response->setJSON([
+                'status'    => 'validation_error',
+                'message'   => $fileError,
+                'csrf_hash' => csrf_hash()
+            ]);
+        }
+
         $target_dir = '';
         try {
             DB()->transStart();
@@ -898,6 +909,19 @@ Return ONLY the JSON. Do not add any extra text, explanation, or markdown." . $m
             $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $this->validation->listErrors() . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');
             return redirect()->to('product_create');
         } else {
+            $fileError = null;
+            if (!validateRequestFiles($this->request, [
+                'image'             => ['label' => 'Product Image', 'type' => 'image'],
+                'multiImage'        => ['label' => 'Gallery Images', 'type' => 'image'],
+                'description_image' => ['label' => 'Description Image', 'type' => 'image'],
+                'documentation_pdf' => ['label' => 'Documentation PDF', 'type' => 'pdf'],
+                'safety_pdf'        => ['label' => 'Safety PDF', 'type' => 'pdf'],
+                'instructions_pdf'  => ['label' => 'Instructions PDF', 'type' => 'pdf'],
+            ], $fileError)) {
+                $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $fileError . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');
+                return redirect()->to('product_create');
+            }
+
             DB()->transStart();
 
             //product table data insert(start)
@@ -1439,6 +1463,19 @@ Return ONLY the JSON. Do not add any extra text, explanation, or markdown." . $m
             $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $this->validation->listErrors() . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');
             return redirect()->to('product_update/' . $product_id);
         } else {
+            $fileError = null;
+            if (!validateRequestFiles($this->request, [
+                'image'             => ['label' => 'Product Image', 'type' => 'image'],
+                'multiImage'        => ['label' => 'Gallery Images', 'type' => 'image'],
+                'description_image' => ['label' => 'Description Image', 'type' => 'image'],
+                'documentation_pdf' => ['label' => 'Documentation PDF', 'type' => 'pdf'],
+                'safety_pdf'        => ['label' => 'Safety PDF', 'type' => 'pdf'],
+                'instructions_pdf'  => ['label' => 'Instructions PDF', 'type' => 'pdf'],
+            ], $fileError)) {
+                $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $fileError . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');
+                return redirect()->to('product_update/' . $product_id);
+            }
+
             DB()->transStart();
 
             //product table data insert(start)

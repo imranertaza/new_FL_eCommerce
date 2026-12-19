@@ -235,6 +235,14 @@ class User extends BaseController
         $alt_name = $this->request->getPost('alt_name');
 
         if (!empty($_FILES['pic']['name'])) {
+            $fileError = null;
+            if (!validateRequestFiles($this->request, [
+                'pic' => ['label' => 'User Image', 'type' => 'image', 'max_size' => 2048],
+            ], $fileError)) {
+                $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . $fileError . ' <button type="button" class="close" data-dismiss="alert" aria-label="Close"><span aria-hidden="true">&times;</span></button></div>');
+                return redirect()->to('user_update/' . $user_id);
+            }
+
             $target_dir = FCPATH . '/uploads/user/';
             if (!file_exists($target_dir)) {
                 mkdir($target_dir, 0777);
