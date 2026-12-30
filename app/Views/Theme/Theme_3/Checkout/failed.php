@@ -10,7 +10,7 @@
                 <div class="message">
                     <img src="<?php echo base_url()?>/assets/img/fail.svg" alt="success">
                     <p class="fale-title">Failed ! </p>
-                    <p class="suc-message">Your order failed</p>
+                    <p class="suc-message"><?= esc(session()->getFlashdata('message') ?? 'Your order failed. Please try again.') ?></p>
                     <a href="<?php echo base_url()?>" class="btn bg-black text-white" style="width:175px;" ><img src="<?php echo base_url()?>/assets/img/aroue.svg" alt="success"> Back to home</a>
                 </div>
             </div>

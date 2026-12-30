@@ -447,11 +447,11 @@ $routes->post('/login_action', 'Login::login_action', ['filter' => 'throttle:20,
 $routes->post('/register_action', 'Login::register_action', ['filter' => 'throttle:20,1']);
 $routes->get('/logout', 'Login::logout');
 $routes->get('/forgotpassword', 'Login::forgotPassword');
-$routes->post('/password_action', 'Login::password_action');
+$routes->post('/password_action', 'Login::password_action', ['filter' => 'throttle:5,1']);
 $routes->get('/otp_submit', 'Login::otp_submit', ['filter' => 'throttle:20,1']);
-$routes->post('/otp_action', 'Login::otp_action');
+$routes->post('/otp_action', 'Login::otp_action', ['filter' => 'throttle:10,1']);
 $routes->get('/password_reset', 'Login::password_reset');
-$routes->post('/reset_action', 'Login::reset_action');
+$routes->post('/reset_action', 'Login::reset_action', ['filter' => 'throttle:5,1']);
 
 
 //Customer Dashboard routes
@@ -507,7 +507,6 @@ $routes->get('/payment_paypal', 'Paypal::index');
 $routes->get('/payment_paypal_checkout_action', 'Paypal::paypal_checkout_action', ['filter' => 'throttle:20,1']);
 
 $routes->post('/payment_stripe', 'StripeController::payment_stripe');
-$routes->post('/payment_stripe_checkout_action', 'StripeController::stripe_create_charge');
 $routes->get('/stripe_action', 'StripeController::stripe_action', ['filter' => 'throttle:20,1']);
 
 $routes->post('/payment_oisbizcraft', 'OisbizcraftController::payment_oisbizcraft');

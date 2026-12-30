@@ -210,25 +210,50 @@ class Login extends BaseController {
     }
 
     /**
+     * Clear all password-reset state from the session.
+     */
+    private function clearPasswordResetSession(): void
+    {
+        $this->session->remove([
+            'forgot_email',
+            'otp',
+            'otp_hash',
+            'otp_expires_at',
+            'otp_attempts',
+            'forgetPassword',
+            'password_reset_able',
+            'password_reset_expires_at',
+        ]);
+    }
+
+    /**
      * @description This method provides password action
      * @return RedirectResponse
      */
     public function password_action(){
-        $email = $this->request->getPost('email');
+        $this->validation->setRule('email', 'Email', 'required|valid_email|trim');
+        if ($this->validation->withRequest($this->request)->run() == FALSE) {
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize">' . $this->validation->listErrors() . '</div>');
+            return redirect()->to(site_url('forgotpassword'));
+        }
+
+        $email = strtolower(trim((string) $this->request->getPost('email')));
         $check = is_exists('cc_customer','email',$email);
         if ($check == false){
-            $otp = rand(1000,9999);
+            $otp = (string) random_int(100000, 999999);
 
-            $sessionArray = array(
-                'forgot_email' => $email,
-                'otp' => $otp,
-                'forgetPassword' => TRUE
-            );
-            $this->session->set($sessionArray);
+            $this->clearPasswordResetSession();
+            $this->session->set([
+                'forgot_email'   => $email,
+                'otp_hash'       => hash('sha256', $otp),
+                'otp_expires_at' => time() + 900,
+                'otp_attempts'   => 0,
+                'forgetPassword' => true,
+            ]);
 
             //email send
             $title = 'Password reset Otp';
-            $message = 'Your otp is '.$otp;
+            $message = 'Your otp is ' . $otp . '. It expires in 15 minutes.';
             $url = base_url('otp_submit');
             $tem = success_email_template($title,$message,$url);
 
@@ -249,7 +274,12 @@ class Login extends BaseController {
      * @return RedirectResponse|void
      */
     public function otp_submit(){
-        if ($this->session->forgetPassword == true) {
+        if (
+            $this->session->get('forgetPassword') === true
+            && !empty($this->session->get('otp_hash'))
+            && !empty($this->session->get('forgot_email'))
+            && time() <= (int) $this->session->get('otp_expires_at')
+        ) {
             $settings = get_settings();
             $data['title'] = 'Otp Submit';
             $data['keywords'] = $settings['meta_keyword'];
@@ -259,7 +289,8 @@ class Login extends BaseController {
 
             echo view('Theme/' . $settings['Theme'] . '/Login/otp_submit',$data);
         }else{
-            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> Email is not available</div>');
+            $this->clearPasswordResetSession();
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> Please request a password reset OTP first</div>');
             return redirect()->to(site_url('forgotpassword'));
         }
     }
@@ -269,18 +300,50 @@ class Login extends BaseController {
      * @return RedirectResponse
      */
     public function otp_action(){
-        $otp = $this->request->getPost('otp');
-        $sesOtp = $this->session->otp;
-        if ($otp == $sesOtp){
-            $sessionArray = array(
-                'password_reset_able' => TRUE,
-            );
-            $this->session->set($sessionArray);
-            return redirect()->to(site_url('password_reset'));
-        }else{
-            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> Invalid otp code </div>');
-            return redirect()->to(site_url('otp_submit'));
+        $sesOtpHash = (string) $this->session->get('otp_hash');
+        $expiresAt  = (int) $this->session->get('otp_expires_at');
+        $attempts   = (int) $this->session->get('otp_attempts');
+
+        if (
+            $this->session->get('forgetPassword') !== true
+            || $sesOtpHash === ''
+            || empty($this->session->get('forgot_email'))
+            || $expiresAt <= 0
+            || time() > $expiresAt
+        ) {
+            $this->clearPasswordResetSession();
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize">OTP has expired or is invalid. Please request a new one.</div>');
+            return redirect()->to(site_url('forgotpassword'));
         }
+
+        if ($attempts >= 5) {
+            $this->clearPasswordResetSession();
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize">Too many invalid OTP attempts. Please request a new one.</div>');
+            return redirect()->to(site_url('forgotpassword'));
+        }
+
+        $otp = trim((string) $this->request->getPost('otp'));
+
+        if ($otp !== '' && hash_equals($sesOtpHash, hash('sha256', $otp))) {
+            // Invalidate OTP immediately so it cannot be reused
+            $this->session->remove(['otp', 'otp_hash', 'otp_expires_at', 'otp_attempts', 'forgetPassword']);
+            $this->session->set([
+                'password_reset_able'       => true,
+                'password_reset_expires_at' => time() + 900,
+            ]);
+            return redirect()->to(site_url('password_reset'));
+        }
+
+        $attempts++;
+        if ($attempts >= 5) {
+            $this->clearPasswordResetSession();
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize">Too many invalid OTP attempts. Please request a new one.</div>');
+            return redirect()->to(site_url('forgotpassword'));
+        }
+
+        $this->session->set('otp_attempts', $attempts);
+        $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> Invalid otp code </div>');
+        return redirect()->to(site_url('otp_submit'));
     }
 
     /**
@@ -288,8 +351,11 @@ class Login extends BaseController {
      * @return RedirectResponse|void
      */
     public function password_reset(){
-        $pass = $this->session->password_reset_able;
-        if (isset($pass)) {
+        if (
+            $this->session->get('password_reset_able') === true
+            && !empty($this->session->get('forgot_email'))
+            && time() <= (int) $this->session->get('password_reset_expires_at')
+        ) {
             $settings = get_settings();
             $data['title'] = 'Reset password';
             $data['keywords'] = $settings['meta_keyword'];
@@ -299,8 +365,9 @@ class Login extends BaseController {
 
             echo view('Theme/' . $settings['Theme'] . '/Login/reset_password',$data);
         }else{
-            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> Invalid otp code</div>');
-            return redirect()->to(site_url('otp_submit'));
+            $this->clearPasswordResetSession();
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> Unauthorized password reset request</div>');
+            return redirect()->to(site_url('forgotpassword'));
         }
     }
 
@@ -309,6 +376,16 @@ class Login extends BaseController {
      * @return RedirectResponse
      */
     public function reset_action(){
+        if (
+            $this->session->get('password_reset_able') !== true
+            || empty($this->session->get('forgot_email'))
+            || time() > (int) $this->session->get('password_reset_expires_at')
+        ) {
+            $this->clearPasswordResetSession();
+            $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize">Please verify OTP before resetting your password.</div>');
+            return redirect()->to(site_url('forgotpassword'));
+        }
+
         $this->validation->setRule('password', 'Password', 'required|max_length[32]');
         $this->validation->setRule('confirm_password', 'Confirm Password', 'required|matches[password]|max_length[32]');
 
@@ -316,7 +393,7 @@ class Login extends BaseController {
             $this->session->setFlashdata('message', '<div class="alert alert-danger py-2 px-3 border-0 text-white fs-5 text-capitalize"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6.75 7.91625L7.91625 6.75L17.25 16.083L16.083 17.25L6.75 7.91625Z" fill="white"/><path d="M12.0002 1.5002C10.6189 1.49164 9.2497 1.75738 7.97191 2.28202C6.69413 2.80666 5.53321 3.57976 4.55649 4.55649C3.57976 5.53321 2.80666 6.69413 2.28202 7.97191C1.75738 9.2497 1.49164 10.6189 1.5002 12.0002C1.49164 13.3815 1.75738 14.7507 2.28202 16.0285C2.80666 17.3063 3.57976 18.4672 4.55649 19.4439C5.53321 20.4206 6.69413 21.1937 7.97191 21.7184C9.2497 22.243 10.6189 22.5088 12.0002 22.5002C13.3815 22.5088 14.7507 22.243 16.0285 21.7184C17.3063 21.1937 18.4672 20.4206 19.4439 19.4439C20.4206 18.4672 21.1937 17.3063 21.7184 16.0285C22.243 14.7507 22.5088 13.3815 22.5002 12.0002C22.5088 10.6189 22.243 9.2497 21.7184 7.97191C21.1937 6.69413 20.4206 5.53321 19.4439 4.55649C18.4672 3.57976 17.3063 2.80666 16.0285 2.28202C14.7507 1.75738 13.3815 1.49164 12.0002 1.5002ZM12.0002 21.0002C10.2202 21.0002 8.48011 20.4724 7.00007 19.4834C5.52003 18.4945 4.36647 17.0889 3.68528 15.4444C3.0041 13.7998 2.82587 11.9902 3.17313 10.2444C3.5204 8.49856 4.37757 6.89491 5.63624 5.63624C6.89491 4.37757 8.49856 3.5204 10.2444 3.17313C11.9902 2.82587 13.7998 3.0041 15.4444 3.68528C17.0889 4.36647 18.4945 5.52003 19.4834 7.00007C20.4724 8.48011 21.0002 10.2202 21.0002 12.0002C20.9933 14.385 20.0428 16.6702 18.3565 18.3565C16.6702 20.0428 14.385 20.9933 12.0002 21.0002Z" fill="white"/></svg> ' . $this->validation->listErrors() . ' </div>');
             return redirect()->to(site_url('password_reset'));
         }else{
-            $email = $this->session->forgot_email;
+            $email = $this->session->get('forgot_email');
             $data['password'] = SHA1($this->request->getPost('password'));
 
             $table = DB()->table('cc_customer');
@@ -324,15 +401,12 @@ class Login extends BaseController {
 
             //email send
             $title = 'Your password reset is completed!';
-            $message = 'Thank you. Your new login details  Email: '.$email.' Password: '.$this->request->getPost('password');
+            $message = 'Thank you. Your password has been reset successfully.';
             $url = base_url('login');
             $temp = success_email_template($title,$message,$url);
             email_send($email,$title,$temp);
 
-            unset($_SESSION['forgot_email']);
-            unset($_SESSION['otp']);
-            unset($_SESSION['forgetPassword']);
-            unset($_SESSION['password_reset_able']);
+            $this->clearPasswordResetSession();
 
             $this->session->setFlashdata('message', '<div class="alert-success py-2 px-3 border-0 text-white fs-5 text-capitalize">Password reset successfully</div>');
             return redirect()->to(site_url('login'));

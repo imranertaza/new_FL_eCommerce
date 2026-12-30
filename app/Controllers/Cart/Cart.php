@@ -72,13 +72,17 @@ class Cart extends BaseController {
      * @return ResponseInterface
      */
     public function addToCart(){
-
-
-        $product_id = $this->request->getPost('product_id');
-        $qty = $this->request->getPost('qtyall');
+        $product_id = (int) $this->request->getPost('product_id');
+        $qty = (int) $this->request->getPost('qtyall');
 
         $size = $this->request->getPost('size');
         $color = $this->request->getPost('color');
+
+        if ($product_id <= 0 || $qty <= 0) {
+            return $this->response
+                ->setHeader('X-CSRF-TOKEN', csrf_hash())
+                ->setBody('Invalid quantity!');
+        }
 
         $name = get_data_by_id('name','cc_products','product_id',$product_id);
         $price = get_data_by_id('price','cc_products','product_id',$product_id);
@@ -112,8 +116,15 @@ class Cart extends BaseController {
      * @return ResponseInterface
      */
     public function addtocartdetail(){
-        $product_id = $this->request->getPost('product_id');
-        $qty = $this->request->getPost('qty');
+        $product_id = (int) $this->request->getPost('product_id');
+        $qty = (int) $this->request->getPost('qty');
+
+        if ($product_id <= 0 || $qty <= 0) {
+            return $this->response
+                ->setHeader('X-CSRF-TOKEN', csrf_hash())
+                ->setBody('Invalid quantity!');
+        }
+
         $totalOptionPrice = 0;
         foreach(get_all_data_array('cc_option') as $vl) {
             $data[strtolower($vl->name)] = $this->request->getPost(strtolower($vl->name));
@@ -137,7 +148,7 @@ class Cart extends BaseController {
             $price = $specialprice;
         }
 
-        $totalPrice = $price + $totalOptionPrice;
+        $totalPrice = max(0, (float) $price + (float) $totalOptionPrice);
         $data = array(
             'id' => $product_id,
             'name' => strval($name),
@@ -170,8 +181,12 @@ class Cart extends BaseController {
     public function addToCartGroup(){
 
         $productId = $this->request->getPost('both_product[]');
-        if(!empty($productId)) {
-            foreach ($productId as $product_id) {
+        if(!empty($productId) && is_array($productId)) {
+            foreach ($productId as $rawId) {
+                $product_id = (int) $rawId;
+                if ($product_id <= 0 || !$this->check_qty($product_id, 1)) {
+                    continue;
+                }
                 $name = get_data_by_id('name', 'cc_products', 'product_id', $product_id);
                 $price = get_data_by_id('price', 'cc_products', 'product_id', $product_id);
                 $specialprice = get_data_by_id('special_price', 'cc_product_special', 'product_id', $product_id);
@@ -200,21 +215,24 @@ class Cart extends BaseController {
      */
     public function updateToCart(){
         $rowid = $this->request->getPost('rowid');
-        $qty = $this->request->getPost('qty');
+        $qty = (int) $this->request->getPost('qty');
         $data = array(
             'rowid' => $rowid,
             'qty'   => $qty
         );
 
-
-        foreach($this->cart->contents() as $row) {
-            if ($row['rowid'] === $rowid) {
-                $check = $this->check_qty($row['id'], $qty);
-                if ($check === true) {
-                    $this->cart->update($data);
-                    $data['message'] = 'Successfully update to cart';
-                } else {
-                    $data['message'] = 'not enough quantity!';
+        if ($qty <= 0) {
+            $data['message'] = 'Invalid quantity!';
+        } else {
+            foreach($this->cart->contents() as $row) {
+                if ($row['rowid'] === $rowid) {
+                    $check = $this->check_qty((int) $row['id'], $qty);
+                    if ($check === true) {
+                        $this->cart->update($data);
+                        $data['message'] = 'Successfully update to cart';
+                    } else {
+                        $data['message'] = 'not enough quantity!';
+                    }
                 }
             }
         }
@@ -251,9 +269,15 @@ class Cart extends BaseController {
      * @return bool
      */
     private function check_qty($productID , $qty){
+        $productID = (int) $productID;
+        $qty = (int) $qty;
+        if ($productID <= 0 || $qty <= 0) {
+            return false;
+        }
+
         $table = DB()->table('cc_products');
-        $data = $table->where('product_id',$productID)->get()->getRow();
-        if ($data->quantity >= $qty){
+        $data = $table->where('product_id', $productID)->where('status', 'Active')->get()->getRow();
+        if (!empty($data) && (int) $data->quantity >= $qty){
             return true;
         }else{
             return false;
