@@ -32,7 +32,8 @@ class Throttle implements FilterInterface
         $cache = Services::cache();
 
         $ip = $request->getIPAddress();
-        $key = 'throttle_' . md5($ip);
+        $path = trim(preg_replace('#^/?index\.php/?#', '', (string) $request->getUri()->getPath()), '/');
+        $key = 'throttle_' . md5($ip . '|' . $path);
 
         $limit   = $arguments[0] ?? 5;
         $minutes = $arguments[1] ?? 1;

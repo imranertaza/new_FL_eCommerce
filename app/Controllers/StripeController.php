@@ -2,13 +2,8 @@
 
 namespace App\Controllers;
 
-use App\Libraries\Flat_shipping;
+use App\Libraries\CheckoutService;
 use App\Libraries\Mycart;
-use App\Libraries\Offer_calculate;
-use App\Libraries\Weight_shipping;
-use App\Libraries\Zone_rate_shipping;
-use App\Libraries\Zone_shipping;
-use App\Models\ProductsModel;
 use CodeIgniter\HTTP\RedirectResponse;
 use Stripe;
 
@@ -16,69 +11,71 @@ class StripeController extends BaseController {
 
     protected $validation;
     protected $session;
-
-    protected $weight_shipping;
-    protected $flat_shipping;
-    protected $zone_shipping;
-    protected $productsModel;
     protected $cart;
-    protected $offer_calculate;
-    protected $zone_rate_shipping;
+    protected $checkoutService;
 
     public function __construct()
     {
-        $this->validation = \Config\Services::validation();
-        $this->session = \Config\Services::session();
-        $this->productsModel = new ProductsModel();
-        $this->zone_shipping = new Zone_shipping();
-        $this->flat_shipping = new Flat_shipping();
-        $this->weight_shipping = new Weight_shipping();
-        $this->zone_rate_shipping = new Zone_rate_shipping();
-        $this->cart = new Mycart();
-        $this->offer_calculate = new Offer_calculate();
+        $this->validation      = \Config\Services::validation();
+        $this->session         = \Config\Services::session();
+        $this->cart            = new Mycart();
+        $this->checkoutService = new CheckoutService();
     }
 
     /**
      * @description This method provides stripe page view
-     * @return void
+     * @return RedirectResponse|void
      */
     public function payment_stripe(){
         $settings = get_settings();
         $array = $this->session_data();
-        $this->session->set($array);
-        
-        $data['keywords'] = $settings['meta_keyword'];
-        $data['description'] = $settings['meta_description'];
-        $data['title'] = 'Stripe payment';
 
-        echo view('Theme/'.$settings['Theme'].'/Checkout/stripe',$data);
-    }
+        try {
+            $totals = $this->checkoutService->calculateTotals($this->cart, $array);
+        } catch (\RuntimeException $e) {
+            $this->session->setFlashdata('message', $e->getMessage());
+            return redirect()->to('checkout');
+        }
 
-    /**
-     * @description This method provides stripe api page view
-     * @return RedirectResponse
-     * @throws Stripe\Exception\ApiErrorException
-     */
-    public function stripe_create_charge(){
-        $secret_key = get_all_row_data_by_id('cc_payment_settings', 'label', 'secret_key');
-        Stripe\Stripe::setApiKey($secret_key->value);
-        $charge = Stripe\Charge::create ([
-            "amount" => $this->session->t_amount * 100,
-            "currency" => "usd",
-            "source" => $this->request->getVar('stripeToken'),
-            "description" => get_lebel_by_value_in_settings('meta_keyword')." Payment "
-        ]);
+        if ($totals['final_amount'] <= 0) {
+            $this->session->setFlashdata('message', 'Invalid order amount.');
+            return redirect()->to('checkout');
+        }
 
-
-        if ($charge->status == 'succeeded') {
-            $sess = array( 'charge_id' => $charge->id );
-            $this->session->set($sess);
-            return redirect()->to('stripe_action');
-
-        }else{
+        try {
+            $secretKey = get_all_row_data_by_id('cc_payment_settings', 'label', 'secret_key');
+            $publishableKey = get_all_row_data_by_id('cc_payment_settings', 'label', 'key');
+            if (empty($secretKey->value) || empty($publishableKey->value)) {
+                throw new \RuntimeException('Stripe keys are missing from payment settings.');
+            }
+            Stripe\Stripe::setApiKey($secretKey->value);
+            $intent = Stripe\PaymentIntent::create([
+                'amount' => (int) round($totals['final_amount'] * 100),
+                'currency' => 'usd',
+                'automatic_payment_methods' => ['enabled' => true],
+                'description' => $this->buildStripeDescription($array),
+            ]);
+        } catch (\Throwable $e) {
+            log_message('error', 'Stripe PaymentIntent creation failed: {message}', ['message' => $e->getMessage()]);
+            $this->session->setFlashdata('message', 'Stripe setup error: ' . $e->getMessage());
             return redirect()->to('checkout_failed');
         }
 
+        $array['shipping_charge'] = $totals['shipping_charge'];
+        $array['t_amount']        = $totals['final_amount'];
+        $this->session->set($array);
+        $this->session->set([
+            'stripe_payment_intent_id' => $intent->id,
+            'stripe_expected_amount_cents' => (int) round($totals['final_amount'] * 100),
+        ]);
+
+        $data['keywords']    = $settings['meta_keyword'];
+        $data['description'] = $settings['meta_description'];
+        $data['title']       = 'Stripe payment';
+        $data['stripe_client_secret'] = $intent->client_secret;
+        $data['stripe_publishable_key'] = $publishableKey->value;
+
+        echo view('Theme/'.$settings['Theme'].'/Checkout/stripe',$data);
     }
 
     /**
@@ -86,6 +83,51 @@ class StripeController extends BaseController {
      * @return RedirectResponse
      */
     public function stripe_action(){
+        $paymentIntentId = (string) $this->session->get('stripe_payment_intent_id');
+        if ($paymentIntentId === '') {
+            $this->session->setFlashdata('message', 'Payment confirmation was missing. Please try checkout again.');
+            return redirect()->to('checkout_failed');
+        }
+
+        $existing = DB()->table('cc_order')->where('PM_transaction_id', $paymentIntentId)->countAllResults();
+        if ($existing > 0) {
+            $this->session->remove(['stripe_payment_intent_id', 'stripe_expected_amount_cents']);
+            $this->session->setFlashdata('message', 'This Stripe payment was already used for an order.');
+            return redirect()->to('checkout_failed');
+        }
+
+        try {
+            $totals = $this->checkoutService->calculateTotals($this->cart, $this->session->get());
+        } catch (\RuntimeException $e) {
+            $this->session->setFlashdata('message', $e->getMessage());
+            return redirect()->to('checkout_failed');
+        }
+
+        $expectedCents = (int) round($totals['final_amount'] * 100);
+        try {
+            $secret_key = get_all_row_data_by_id('cc_payment_settings', 'label', 'secret_key');
+            if (empty($secret_key->value)) {
+                throw new \RuntimeException('Stripe secret key is missing from payment settings.');
+            }
+            Stripe\Stripe::setApiKey($secret_key->value);
+            $paymentIntent = Stripe\PaymentIntent::retrieve($paymentIntentId);
+        } catch (\Throwable $e) {
+            log_message('error', 'Stripe payment verification failed: {message}', ['message' => $e->getMessage()]);
+            $this->session->setFlashdata('message', 'Stripe payment verification failed. Please contact support before trying again.');
+            return redirect()->to('checkout_failed');
+        }
+
+        if (
+            empty($paymentIntent)
+            || $paymentIntent->status !== 'succeeded'
+            || strtolower((string) $paymentIntent->currency) !== 'usd'
+            || (int) $paymentIntent->amount !== $expectedCents
+            || (int) $paymentIntent->amount_received < $expectedCents
+        ) {
+            log_message('error', 'Stripe payment verification rejected PaymentIntent {intent_id}.', ['intent_id' => $paymentIntentId]);
+            $this->session->setFlashdata('message', 'Stripe payment details did not match this order. Please contact support.');
+            return redirect()->to('checkout_failed');
+        }
 
         $data['payment_firstname'] = $this->session->payment_firstname;
         $data['payment_lastname'] = $this->session->payment_lastname;
@@ -98,18 +140,16 @@ class StripeController extends BaseController {
         $data['payment_address_2'] = $this->session->payment_address_2;
 
         $data['shipping_method'] = $this->session->shipping_method;
-        $data['shipping_charge'] = $this->session->shipping_charge;
+        $data['shipping_charge'] = $totals['shipping_charge'];
         $data['payment_method'] = $this->session->payment_method;
-        $box = $this->session->box ?? [];
+        $box = $totals['box'];
 
         $data['store_id'] = $this->session->store_id;
-
-        $new_acc_create = $this->session->new_acc_create;
-
         $shipping_else = $this->session->shipping_else;
 
+        $db = DB();
+        $db->transStart();
 
-        DB()->transStart();
         if ($shipping_else == 'on') {
             $data['shipping_firstname'] = $this->session->shipping_firstname;
             $data['shipping_lastname'] = $this->session->shipping_lastname;
@@ -130,163 +170,50 @@ class StripeController extends BaseController {
             $data['shipping_address_2'] = $data['payment_address_2'];
         }
 
-        if (isset($this->session->cusUserId)) {
-            $data['customer_id'] = $this->session->cusUserId;
-        }
-        $discCouponProduct = null;
-        if (isset($this->session->coupon_discount)) {
-            if ($this->session->discount_type == 'Percentage') {
-                $discCouponProduct = ($this->cart->total() * $this->session->coupon_discount) / 100;
-            }else{
-                if ($this->cart->total() > $this->session->coupon_discount) {
-                    $discCouponProduct = $this->session->coupon_discount;
-                }else{
-                    $discCouponProduct = $this->cart->total();
-                }
-            }
+        if ($this->session->get('isLoggedInCustomer') === true && !empty($this->session->get('cusUserId'))) {
+            $data['customer_id'] = (int) $this->session->get('cusUserId');
         }
 
-        //Coupon shipping amount all discount calculate
-        $discCouponShipping = null;
-        if (!empty($data['shipping_charge'])) {
-            if (isset($this->session->coupon_discount_shipping)) {
-                $discCouponShipping = $this->shipping_discount_calculate($data['shipping_charge'],$data['shipping_method']);
-            }
+        if (!empty($totals['coupon_applied'])) {
+            $this->checkoutService->incrementCouponUsage((int) $totals['coupon_id']);
         }
 
-        if (!empty($disc)){
-            $oldQtyCup = get_data_by_id('total_used','cc_coupon','coupon_id',$this->session->coupon_id);
-            $newQtyCupUsed['total_used'] = $oldQtyCup + 1;
-            $table = DB()->table('cc_coupon');
-            $table->where('coupon_id',$this->session->coupon_id)->update($newQtyCupUsed);
-        }
-
-        $geo_zone_id = $this->zone_rate_shipping->zone_id($data['payment_country_id'], $data['payment_city']);
-        $offer = $this->offer_calculate->offer_discount($this->cart,$data['shipping_charge'],$geo_zone_id);
-        //offer all product amount discount calculate
-        $offerDiscountProduct = $offer['discount_amount'];
-        //offer all shipping amount discount calculate
-        $offerDiscountShipping = $offer['discount_shipping_amount'];
-
-        //total coupon or offer product amount discount calculate
-        $totalProductDiscount = $discCouponProduct + $offerDiscountProduct;
-
-        //total coupon or offer product shipping discount calculate
-        $totalShippingDiscount = $discCouponShipping + $offerDiscountShipping;
-
-        //maximum discount calculate
-        $finalProductDiscount =  ($this->cart->total() > $totalProductDiscount)?$totalProductDiscount:$this->cart->total();
-        //final product amount calculate
-        $finalAmo = round($this->cart->total() - $finalProductDiscount,2);
-
-        $finalShippingDiscount = null;
-        if (!empty($data['shipping_charge'])) {
-            //maximum discount calculate
-            $finalShippingDiscount = ($data['shipping_charge'] > $totalShippingDiscount)?$totalShippingDiscount:$data['shipping_charge'];
-            //final product and shipping amount calculate
-            $finalAmo = round(($this->cart->total() + $data['shipping_charge']) - $finalShippingDiscount - $finalProductDiscount,2);
-        }
-
-        $data['payment_status'] = 'Paid';
-        $data['total'] = $this->cart->total();
-        $data['discount'] = $finalProductDiscount + $finalShippingDiscount;
-        $data['final_amount'] = $finalAmo;
-
-
-        $table = DB()->table('cc_order');
-        $table->insert($data);
-        $order_id = DB()->insertID();
-
-
-
-
-
-
-        //order cc_order_history
         $order_status_id = get_data_by_id('order_status_id', 'cc_order_status', 'name', 'Pending');
-        $dataOrderHistory['order_id'] = $order_id;
-        $dataOrderHistory['order_status_id'] = $order_status_id;
-        $tabHistOr = DB()->table('cc_order_history');
-        $tabHistOr->insert($dataOrderHistory);
 
+        $data['payment_status']    = 'Paid';
+        $data['PM_transaction_id'] = $paymentIntentId;
+        $data['status']            = $order_status_id;
+        $data['total']             = $totals['cart_total'];
+        $data['discount']          = $totals['discount'];
+        $data['final_amount']      = $totals['final_amount'];
 
+        $table = $db->table('cc_order');
+        $table->insert($data);
+        $order_id = $db->insertID();
 
+        $tabHistOr = $db->table('cc_order_history');
+        $tabHistOr->insert([
+            'order_id'        => $order_id,
+            'order_status_id' => $order_status_id,
+        ]);
 
-        foreach ($this->cart->contents() as $val) {
-            $withoutBox = in_array($val['id'], $box) ? '1' : null;
-            $oldQty = get_data_by_id('quantity', 'cc_products', 'product_id', $val['id']);
-            $dataOrder['order_id'] = $order_id;
-            $dataOrder['product_id'] = $val['id'];
-            $dataOrder['price'] = $val['price'];
-            $dataOrder['quantity'] = $val['qty'];
-            $dataOrder['without_box'] = $withoutBox;
-            $dataOrder['total_price'] = $val['subtotal'];
-            $dataOrder['final_price'] = $val['subtotal'];
-            $tableOrder = DB()->table('cc_order_item');
-            $tableOrder->insert($dataOrder);
-            $order_item_id = DB()->insertID();
-
-            $newqty['quantity'] = $oldQty - $val['qty'];
-            $tablePro = DB()->table('cc_products');
-            $tablePro->where('product_id', $val['id'])->update($newqty);
-
-            foreach (get_all_data_array('cc_option') as $vl) {
-                if (!empty($val['op_' . strtolower($vl->name)])) {
-                    $data[strtolower($vl->name)] = $val['op_' . strtolower($vl->name)];
-
-                    $table = DB()->table('cc_product_option');
-                    $option = $table->where('option_value_id', $data[strtolower($vl->name)])->where('product_id', $val['id'])->get()->getRow();
-
-                    if (!empty($option)) {
-                        $dataOptino['order_id'] = $order_id;
-                        $dataOptino['order_item_id'] = $order_item_id;
-                        $dataOptino['product_id'] = $option->product_id;
-                        $dataOptino['option_id'] = $option->option_id;
-                        $dataOptino['option_value_id'] = $option->option_value_id;
-                        $dataOptino['name'] = strtolower($vl->name);
-                        $dataOptino['value'] = get_data_by_id('name', 'cc_option_value', 'option_value_id', $option->option_value_id);
-                        $tableOption = DB()->table('cc_order_option');
-                        $tableOption->insert($dataOptino);
-                    }
-                }
-            }
+        try {
+            $this->checkoutService->persistOrderItemsAndStock($order_id, $this->cart, $box);
+        } catch (\RuntimeException $e) {
+            $db->transRollback();
+            $this->session->setFlashdata('message', $e->getMessage());
+            return redirect()->to('checkout_failed');
         }
 
-        if (isset($this->session->cusUserId)) {
-            $tableModule = DB()->table('cc_modules');
-            $query = $tableModule->join('cc_module_settings', 'cc_module_settings.module_id = cc_modules.module_id')->where('cc_modules.module_key','point')->get()->getRow();
-            if($query->status == '1') {
-                $oldPoint = get_data_by_id('point', 'cc_customer', 'customer_id', $this->session->cusUserId);
-                $point = $this->cart->total() * $query->value;
-                $restPoint = $oldPoint + $point;
-
-                //customer point update
-                $cusPointData['point'] = $restPoint;
-                $tableCus = DB()->table('cc_customer');
-                $tableCus->where('customer_id', $this->session->cusUserId)->update($cusPointData);
-
-
-                //point history add
-                $cusPointHistory['customer_id'] = $this->session->cusUserId;
-                $cusPointHistory['order_id'] = $order_id;
-                $cusPointHistory['particulars'] = 'product purchase point';
-                $cusPointHistory['trangaction_type'] = 'Cr.';
-                $cusPointHistory['point'] = $point;
-                $cusPointHistory['rest_point'] = $restPoint;
-                $tablePoint = DB()->table('cc_customer_point_history');
-                $tablePoint->insert($cusPointHistory);
-
-                //order point update
-                $orPointData['total_point'] = $point;
-                $tabOrder = DB()->table('cc_order');
-                $tabOrder->where('order_id',$order_id)->update($orPointData);
-            }
+        if (!empty($data['customer_id'])) {
+            $this->checkoutService->awardCustomerPointsIfEnabled($order_id, $totals['cart_total'], (int) $data['customer_id']);
         }
 
-
-        DB()->transComplete();
-
-
+        $db->transComplete();
+        if ($db->transStatus() === false) {
+            $this->session->setFlashdata('message', 'Payment was received, but order creation failed. Please contact support before paying again.');
+            return redirect()->to('checkout_failed');
+        }
 
         //email send customer
         $temMes = order_email_template($order_id);
@@ -294,58 +221,17 @@ class StripeController extends BaseController {
         $message = $temMes;
         email_send($data['payment_email'], $subject, $message);
 
-
         //email send admin
         $email = get_lebel_by_value_in_settings('email');
         $subjectAd = 'Product order';
         $messageAd = $temMes;
         email_send($email, $subjectAd, $messageAd);
 
-        unset($_SESSION['coupon_discount']);
         $this->cart->destroy();
-
         $this->sessionDestry();
-
 
         $this->session->setFlashdata('message', 'Your order has been successfully placed ');
         return redirect()->to('checkout_success');
-    }
-
-    private function shipping_discount_calculate($charge,$shippingCode){
-        $shipping_method_id = get_data_by_id('shipping_method_id','cc_shipping_method','code',$shippingCode);
-
-        $table = DB()->table('cc_coupon_shipping');
-        $check = $table->where('coupon_id',newSession()->coupon_id)->countAllResults();
-
-        if (!empty($check)){
-            $table2 = DB()->table('cc_coupon_shipping');
-            $checkShipping = $table2->where('coupon_id',newSession()->coupon_id)->where('shipping_method_id',$shipping_method_id)->countAllResults();
-            if (!empty($checkShipping)) {
-                if (newSession()->discount_type == 'Percentage') {
-                    $dis = ($charge * newSession()->coupon_discount_shipping) / 100;
-                }else{
-                    if ($charge > newSession()->coupon_discount_shipping) {
-                        $dis = newSession()->coupon_discount_shipping;
-                    }else{
-                        $dis = $charge;
-                    }
-                }
-            }else{
-                $dis =  0;
-            }
-        }else{
-            if (newSession()->discount_type == 'Percentage') {
-                $dis = ($charge * newSession()->coupon_discount_shipping) / 100;
-            }else{
-                if ($charge > newSession()->coupon_discount_shipping) {
-                    $dis = newSession()->coupon_discount_shipping;
-                }else{
-                    $dis = $charge;
-                }
-            }
-        }
-
-        return $dis;
     }
 
     /**
@@ -365,19 +251,12 @@ class StripeController extends BaseController {
         $data['payment_address_2'] = $this->request->getPost('payment_address_2');
 
         $data['shipping_method'] = $this->request->getPost('shipping_method');
-        $data['shipping_charge'] = $this->request->getPost('shipping_charge');
-        $data['shipping_discount_charge'] = $this->request->getPost('shipping_discount_charge');
         $data['payment_method'] = $this->request->getPost('payment_method');
-        $data['box'] = $this->request->getPost('box[]');
-
-
+        $data['box'] = $this->request->getPost('box[]') ?? [];
 
         $data['store_id'] = get_data_by_id('store_id', 'cc_stores', 'is_default', '1');
-
         $data['new_acc_create'] = $this->request->getPost('new_acc_create');
-
         $data['shipping_else'] = $this->request->getPost('shipping_else');
-
 
         $data['shipping_firstname'] = $this->request->getPost('shipping_firstname');
         $data['shipping_lastname'] = $this->request->getPost('shipping_lastname');
@@ -388,9 +267,30 @@ class StripeController extends BaseController {
         $data['shipping_address_1'] = $this->request->getPost('shipping_address_1');
         $data['shipping_address_2'] = $this->request->getPost('shipping_address_2');
 
-        $data['t_amount'] = $this->request->getPost('amount');
-
         return $data;
+    }
+
+    /**
+     * Build a Stripe payment description containing the customer's name and email.
+     */
+    private function buildStripeDescription(array $checkoutData): string
+    {
+        $firstName = trim((string) ($checkoutData['payment_firstname'] ?? ''));
+        $lastName  = trim((string) ($checkoutData['payment_lastname'] ?? ''));
+        $fullName  = trim($firstName . ' ' . $lastName);
+        $email     = trim((string) ($checkoutData['payment_email'] ?? ''));
+
+        if ($fullName !== '' && $email !== '') {
+            $description = "{$fullName} ({$email})";
+        } elseif ($fullName !== '') {
+            $description = $fullName;
+        } elseif ($email !== '') {
+            $description = $email;
+        } else {
+            $description = get_lebel_by_value_in_settings('meta_keyword') . ' Payment';
+        }
+
+        return mb_substr($description, 0, 1000);
     }
 
     /**
@@ -399,41 +299,40 @@ class StripeController extends BaseController {
      */
     private function sessionDestry()
     {
-        unset($_SESSION['payment_firstname']);
-        unset($_SESSION['payment_lastname']);
-        unset($_SESSION['payment_phone']);
-        unset($_SESSION['payment_email']);
-        unset($_SESSION['payment_country_id']);
-        unset($_SESSION['payment_city']);
-        unset($_SESSION['payment_postcode']);
-        unset($_SESSION['payment_address_1']);
-        unset($_SESSION['payment_address_2']);
-
-        unset($_SESSION['shipping_method']);
-        unset($_SESSION['shipping_charge']);
-        unset($_SESSION['shipping_discount_charge']);
-        unset($_SESSION['payment_method']);
-
-        unset($_SESSION['store_id']);
-        unset($_SESSION['new_acc_create']);
-        unset($_SESSION['shipping_else']);
-
-
-        unset($_SESSION['shipping_firstname']);
-        unset($_SESSION['shipping_lastname']);
-        unset($_SESSION['shipping_phone']);
-        unset($_SESSION['shipping_country_id']);
-        unset($_SESSION['shipping_city']);
-        unset($_SESSION['shipping_postcode']);
-        unset($_SESSION['shipping_address_1']);
-        unset($_SESSION['shipping_address_2']);
-
-        unset($_SESSION['coupon_discount']);
-        unset($_SESSION['coupon_discount_shipping']);
-        unset($_SESSION['coupon_id']);
-
-        unset($_SESSION['t_amount']);
+        $this->session->remove([
+            'payment_firstname',
+            'payment_lastname',
+            'payment_phone',
+            'payment_email',
+            'payment_country_id',
+            'payment_city',
+            'payment_postcode',
+            'payment_address_1',
+            'payment_address_2',
+            'shipping_method',
+            'shipping_charge',
+            'shipping_discount_charge',
+            'payment_method',
+            'box',
+            'store_id',
+            'new_acc_create',
+            'shipping_else',
+            'shipping_firstname',
+            'shipping_lastname',
+            'shipping_phone',
+            'shipping_country_id',
+            'shipping_city',
+            'shipping_postcode',
+            'shipping_address_1',
+            'shipping_address_2',
+            'coupon_discount',
+            'coupon_discount_shipping',
+            'coupon_id',
+            'discount_type',
+            't_amount',
+            'charge_id',
+            'stripe_payment_intent_id',
+            'stripe_expected_amount_cents',
+        ]);
     }
-
-
 }

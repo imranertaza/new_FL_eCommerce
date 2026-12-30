@@ -37,8 +37,8 @@ class Filters extends BaseConfig
      */
     public $globals = [
         'before' => [
-             'honeypot',
-             'csrf',
+             'honeypot' => ['except' => ['oisbizcraft-notification']],
+             'csrf'     => ['except' => ['oisbizcraft-notification']],
 //             'throttle',
 //             'invalidchars',
         ],

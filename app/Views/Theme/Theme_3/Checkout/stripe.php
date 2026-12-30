@@ -10,44 +10,48 @@
                         <?php if (session()->getFlashdata('success')) : ?>
                             <div  style="color: green; border: 2px green solid; text-align: center; padding: 5px;margin-bottom: 10px;">  Payment Successful! </div>
                         <?php endif ?>
-                        <form id='checkout-form' method='post' action="<?php echo base_url('payment_stripe_checkout_action'); ?>">
-                            <?= csrf_field() ?>
-                            <input type='hidden' name='stripeToken' id='stripe-token-id'>
-                            <label for="card-element" class="mb-5">Payment Forms</label>
+                        <form id="payment-form">
+                            <label for="payment-element" class="mb-3">Payment details</label>
                             <br>
-                            <div id="card-element" class="form-control" ></div>
-                            <button id='pay-btn' class="btn btn-success mt-3" type="button"  style="margin-top: 20px; width: 100%;padding: 7px;" onclick="createToken()">PAY </button>
-                        <form>
+                            <div id="payment-element"></div>
+                            <div id="payment-message" role="alert" class="text-danger mt-2"></div>
+                            <button id="pay-btn" class="btn btn-success mt-3" type="submit" style="margin-top: 20px; width: 100%;padding: 7px;">Pay</button>
+                        </form>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 </div>
-<?php $key = get_all_row_data_by_id('cc_payment_settings', 'label', 'key');?>
 <?= $this->endSection() ?>
 <?= $this->section('java_script') ?>
 <script src="https://js.stripe.com/v3/" ></script>
 <script>
-    var stripe = Stripe("<?php echo $key->value; ?>");
-    var elements = stripe.elements();
-    var cardElement = elements.create('card');
-    cardElement.mount('#card-element');
+    const stripe = Stripe("<?= esc($stripe_publishable_key, 'js') ?>");
+    const elements = stripe.elements({clientSecret: "<?= esc($stripe_client_secret, 'js') ?>"});
+    const paymentElement = elements.create('payment');
+    paymentElement.mount('#payment-element');
 
-    function createToken() {
-        document.getElementById("pay-btn").disabled = true;
-        stripe.createToken(cardElement).then(function(result) {
+    document.getElementById('payment-form').addEventListener('submit', async function(event) {
+        event.preventDefault();
+        const button = document.getElementById('pay-btn');
+        const message = document.getElementById('payment-message');
+        button.disabled = true;
+        message.textContent = '';
 
-            if(typeof result.error != 'undefined') {
-                document.getElementById("pay-btn").disabled = false;
-                alert(result.error.message);
-            }
-            // creating token success
-            if(typeof result.token != 'undefined') {
-                document.getElementById("stripe-token-id").value = result.token.id;
-                document.getElementById('checkout-form').submit();
-            }
+        const result = await stripe.confirmPayment({
+            elements,
+            confirmParams: {return_url: "<?= esc(base_url('stripe_action'), 'js') ?>"},
+            redirect: 'if_required'
         });
-    }
+
+        if (result.error) {
+            message.textContent = result.error.message || 'Payment could not be completed.';
+            button.disabled = false;
+            return;
+        }
+
+        window.location.href = "<?= esc(base_url('stripe_action'), 'js') ?>";
+    });
 </script>
 <?= $this->endSection() ?>

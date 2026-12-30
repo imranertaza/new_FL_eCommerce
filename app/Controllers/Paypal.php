@@ -2,42 +2,24 @@
 
 namespace App\Controllers;
 
-use App\Libraries\Offer_calculate;
-use App\Libraries\Paypalexpress;
+use App\Libraries\CheckoutService;
 use App\Libraries\Mycart;
-use App\Libraries\Weight_shipping;
-use App\Libraries\Zone_rate_shipping;
-use App\Libraries\Zone_shipping;
-use App\Libraries\Flat_shipping;
-use App\Models\ProductsModel;
+use App\Libraries\Paypalexpress;
 use CodeIgniter\HTTP\RedirectResponse;
 
 class Paypal extends BaseController
 {
-
     protected $validation;
     protected $session;
-    protected $productsModel;
-    protected $zone_shipping;
-    protected $flat_shipping;
-    protected $weight_shipping;
     protected $cart;
-    protected $paypalexpress;
-    protected $offer_calculate;
-    protected $zone_rate_shipping;
-
+    protected $checkoutService;
 
     public function __construct()
     {
-        $this->validation = \Config\Services::validation();
-        $this->session = \Config\Services::session();
-        $this->productsModel = new ProductsModel();
-        $this->zone_shipping = new Zone_shipping();
-        $this->flat_shipping = new Flat_shipping();
-        $this->weight_shipping = new Weight_shipping();
-        $this->zone_rate_shipping = new Zone_rate_shipping();
-        $this->cart = new Mycart();
-        $this->offer_calculate = new Offer_calculate();
+        $this->validation      = \Config\Services::validation();
+        $this->session         = \Config\Services::session();
+        $this->cart            = new Mycart();
+        $this->checkoutService = new CheckoutService();
     }
 
     /**
@@ -46,41 +28,53 @@ class Paypal extends BaseController
      */
     public function index()
     {
-        $amount = $this->request->getGet('amount');
         $array = $this->session_data();
+
+        try {
+            $totals = $this->checkoutService->calculateTotals($this->cart, $array);
+        } catch (\RuntimeException $e) {
+            $this->session->setFlashdata('message', $e->getMessage());
+            return redirect()->to('checkout');
+        }
+
+        if ($totals['final_amount'] <= 0) {
+            $this->session->setFlashdata('message', 'Invalid order amount.');
+            return redirect()->to('checkout');
+        }
+
+        $array['shipping_charge'] = $totals['shipping_charge'];
         $this->session->set($array);
 
-        $settings = paypal_settings();
+        $amount        = number_format($totals['final_amount'], 2, '.', '');
+        $settings      = paypal_settings();
         $paypalexpress = new Paypalexpress($settings);
 
         if (!isset($_GET['token'])) {
-            // Setting up your intial variable to send payment process.
-            $url = dirname('http://' . $_SERVER['SERVER_NAME'] . ':' . $_SERVER['SERVER_PORT'] . $_SERVER['REQUEST_URI']);
-            $personName  = 'test';
-            $L_NAME0   = 'test';
-            $L_AMT0  = $amount;
-            $L_QTY0  =    '1';
-            $returnURL =  base_url('payment_paypal_checkout_action');
-            $cancelURL =  base_url('checkout_canceled');
-            $itemamt = 0.00;
-            $itemamt = $L_QTY0 * $L_AMT0;
-            $amt = $amount;
-            $nvpstr = "&L_NAME0=" . $L_NAME0 . "&L_AMT0=" . $L_AMT0 . "&L_QTY0=" . $L_QTY0 . "&AMT=" . (string)$amt . "&ITEMAMT=" . (string)$itemamt . "&L_NUMBER0=1000&L_DESC0=Size: 8.8-oz&ReturnUrl=" . $returnURL . "&CANCELURL=" . $cancelURL . "&CURRENCYCODE=" . $settings['currency'] . "&PAYMENTACTION=" . $settings['payment_type'];
-            // calling initial api.
-            $initresult = $paypalexpress->process_payment($nvpstr);
+            $L_NAME0   = 'Order Payment';
+            $L_AMT0    = $amount;
+            $L_QTY0    = '1';
+            $returnURL = base_url('payment_paypal_checkout_action');
+            $cancelURL = base_url('checkout_canceled');
+            $itemamt   = $amount;
+            $amt       = $amount;
+            $nvpstr    = "&L_NAME0=" . urlencode($L_NAME0) . "&L_AMT0=" . $L_AMT0 . "&L_QTY0=" . $L_QTY0 . "&AMT=" . $amt . "&ITEMAMT=" . $itemamt . "&L_NUMBER0=1000&L_DESC0=Order&ReturnUrl=" . urlencode($returnURL) . "&CANCELURL=" . urlencode($cancelURL) . "&CURRENCYCODE=" . $settings['currency'] . "&PAYMENTACTION=" . $settings['payment_type'];
 
-            $ack = strtoupper($initresult["ACK"]);
-            if ($ack == "SUCCESS") {
-                $token = trim($initresult["TOKEN"]);
+            $initresult = $paypalexpress->process_payment($nvpstr);
+            $ack        = strtoupper((string) ($initresult['ACK'] ?? ''));
+
+            if (($ack === 'SUCCESS' || $ack === 'SUCCESSWITHWARNING') && !empty($initresult['TOKEN'])) {
+                $token  = trim((string) $initresult['TOKEN']);
+                $this->session->set([
+                    'paypal_token'           => $token,
+                    'paypal_expected_amount' => $totals['final_amount'],
+                ]);
                 $payurl = $settings['api_url'] . $token;
 
                 return redirect()->to($payurl);
-            } else {
-                if (isset($initresult) && $initresult['ACK'] == 'Failure') {
-                    $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">Please check your details and try again </div>');
-                    return redirect()->to('checkout_failed');
-                }
             }
+
+            $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">Please check your details and try again </div>');
+            return redirect()->to('checkout_failed');
         }
     }
 
@@ -101,19 +95,12 @@ class Paypal extends BaseController
         $data['payment_address_2'] = $this->request->getGet('payment_address_2');
 
         $data['shipping_method'] = $this->request->getGet('shipping_method');
-        $data['shipping_charge'] = $this->request->getGet('shipping_charge');
-        $data['shipping_discount_charge'] = $this->request->getPost('shipping_discount_charge');
         $data['payment_method'] = $this->request->getGet('payment_method');
-        $data['box'] = $this->request->getGet('box[]');
-
-
+        $data['box'] = $this->request->getGet('box[]') ?? [];
 
         $data['store_id'] = get_data_by_id('store_id', 'cc_stores', 'is_default', '1');
-
         $data['new_acc_create'] = $this->request->getGet('new_acc_create');
-
         $data['shipping_else'] = $this->request->getGet('shipping_else');
-
 
         $data['shipping_firstname'] = $this->request->getGet('shipping_firstname');
         $data['shipping_lastname'] = $this->request->getGet('shipping_lastname');
@@ -133,274 +120,150 @@ class Paypal extends BaseController
      */
     public function paypal_checkout_action()
     {
+        $token         = trim((string) $this->request->getGet('token'));
+        $expectedToken = (string) $this->session->get('paypal_token');
 
-        $paypalexpress = new Paypalexpress(paypal_settings());
-        $token = urlencode($_GET['token']);
-        $result = $paypalexpress->make_payment($token);
+        if ($token === '' || $expectedToken === '' || !hash_equals($expectedToken, $token)) {
+            $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">Invalid payment session. Please try again.</div>');
+            return redirect()->to('checkout_failed');
+        }
 
-        if (isset($result) && $result['ACK'] == 'Failure') {
+        try {
+            $totals = $this->checkoutService->calculateTotals($this->cart, $this->session->get());
+        } catch (\RuntimeException $e) {
+            $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">' . esc($e->getMessage()) . '</div>');
+            return redirect()->to('checkout_failed');
+        }
+
+        $settings      = paypal_settings();
+        $paypalexpress = new Paypalexpress($settings);
+        $result        = $paypalexpress->make_payment(urlencode($token));
+        $ack           = strtoupper((string) ($result['ACK'] ?? ''));
+
+        if (!in_array($ack, ['SUCCESS', 'SUCCESSWITHWARNING'], true)) {
             $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">Please check your details and try again </div>');
             return redirect()->to('checkout_failed');
+        }
+
+        $paidAmount   = (float) ($result['PAYMENTINFO_0_AMT'] ?? $result['AMT'] ?? 0);
+        $paidCurrency = strtoupper((string) ($result['PAYMENTINFO_0_CURRENCYCODE'] ?? $result['CURRENCYCODE'] ?? $settings['currency']));
+
+        if (
+            abs($paidAmount - $totals['final_amount']) > 0.01
+            || $paidCurrency !== strtoupper((string) $settings['currency'])
+        ) {
+            $this->session->setFlashdata('message', '<div class="alert alert-danger alert-dismissible" role="alert">Payment amount mismatch.</div>');
+            return redirect()->to('checkout_failed');
+        }
+
+        $transactionId = (string) ($result['PAYMENTINFO_0_TRANSACTIONID'] ?? $token);
+        $existing      = DB()->table('cc_order')->where('PM_transaction_id', $transactionId)->countAllResults();
+        if ($existing > 0) {
+            $this->session->remove(['paypal_token', 'paypal_expected_amount']);
+            return redirect()->to('checkout_failed');
+        }
+
+        $data['payment_firstname'] = $this->session->payment_firstname;
+        $data['payment_lastname'] = $this->session->payment_lastname;
+        $data['payment_phone'] = $this->session->payment_phone;
+        $data['payment_email'] = $this->session->payment_email;
+        $data['payment_country_id'] = $this->session->payment_country_id;
+        $data['payment_city'] = $this->session->payment_city;
+        $data['payment_postcode'] = $this->session->payment_postcode;
+        $data['payment_address_1'] = $this->session->payment_address_1;
+        $data['payment_address_2'] = $this->session->payment_address_2;
+
+        $data['shipping_method'] = $this->session->shipping_method;
+        $data['shipping_charge'] = $totals['shipping_charge'];
+        $data['payment_method'] = $this->session->payment_method;
+        $box = $totals['box'];
+
+        $data['store_id'] = $this->session->store_id;
+        $shipping_else = $this->session->shipping_else;
+
+        $db = DB();
+        $db->transStart();
+
+        if ($shipping_else == 'on') {
+            $data['shipping_firstname'] = $this->session->shipping_firstname;
+            $data['shipping_lastname'] = $this->session->shipping_lastname;
+            $data['shipping_phone'] = $this->session->shipping_phone;
+            $data['shipping_country_id'] = $this->session->shipping_country_id;
+            $data['shipping_city'] = $this->session->shipping_city;
+            $data['shipping_postcode'] = $this->session->shipping_postcode;
+            $data['shipping_address_1'] = $this->session->shipping_address_1;
+            $data['shipping_address_2'] = $this->session->shipping_address_2;
         } else {
-
-            $data['payment_firstname'] = $this->session->payment_firstname;
-            $data['payment_lastname'] = $this->session->payment_lastname;
-            $data['payment_phone'] = $this->session->payment_phone;
-            $data['payment_email'] = $this->session->payment_email;
-            $data['payment_country_id'] = $this->session->payment_country_id;
-            $data['payment_city'] = $this->session->payment_city;
-            $data['payment_postcode'] = $this->session->payment_postcode;
-            $data['payment_address_1'] = $this->session->payment_address_1;
-            $data['payment_address_2'] = $this->session->payment_address_2;
-
-            $data['shipping_method'] = $this->session->shipping_method;
-            $data['shipping_charge'] = $this->session->shipping_charge;
-            $data['payment_method'] = $this->session->payment_method;
-            $box = $this->session->box ?? [];
-
-            $data['store_id'] = $this->session->store_id;
-
-            $new_acc_create = $this->session->new_acc_create;
-
-            $shipping_else = $this->session->shipping_else;
-
-
-            DB()->transStart();
-            if ($shipping_else == 'on') {
-                $data['shipping_firstname'] = $this->session->shipping_firstname;
-                $data['shipping_lastname'] = $this->session->shipping_lastname;
-                $data['shipping_phone'] = $this->session->shipping_phone;
-                $data['shipping_country_id'] = $this->session->shipping_country_id;
-                $data['shipping_city'] = $this->session->shipping_city;
-                $data['shipping_postcode'] = $this->session->shipping_postcode;
-                $data['shipping_address_1'] = $this->session->shipping_address_1;
-                $data['shipping_address_2'] = $this->session->shipping_address_2;
-            } else {
-                $data['shipping_firstname'] = $data['payment_firstname'];
-                $data['shipping_lastname'] = $data['payment_lastname'];
-                $data['shipping_phone'] = $data['payment_phone'];
-                $data['shipping_country_id'] = $data['payment_country_id'];
-                $data['shipping_city'] = $data['payment_city'];
-                $data['shipping_postcode'] = $this->session->payment_postcode;
-                $data['shipping_address_1'] = $data['payment_address_1'];
-                $data['shipping_address_2'] = $data['payment_address_2'];
-            }
-
-            if (isset($this->session->cusUserId)) {
-                $data['customer_id'] = $this->session->cusUserId;
-            }
-            $discCouponProduct = null;
-            if (isset($this->session->coupon_discount)) {
-                if ($this->session->discount_type == 'Percentage') {
-                    $discCouponProduct = ($this->cart->total() * $this->session->coupon_discount) / 100;
-                }else{
-                    if ($this->cart->total() > $this->session->coupon_discount) {
-                        $discCouponProduct = $this->session->coupon_discount;
-                    }else{
-                        $discCouponProduct = $this->cart->total();
-                    }
-                }
-            }
-
-            //Coupon shipping amount all discount calculate
-            $discCouponShipping = null;
-            if (!empty($data['shipping_charge'])) {
-                if (isset($this->session->coupon_discount_shipping)) {
-                    $discCouponShipping = $this->shipping_discount_calculate($data['shipping_charge'],$data['shipping_method']);
-                }
-            }
-
-            if (!empty($disc)){
-                $oldQtyCup = get_data_by_id('total_used','cc_coupon','coupon_id',$this->session->coupon_id);
-                $newQtyCupUsed['total_used'] = $oldQtyCup + 1;
-                $table = DB()->table('cc_coupon');
-                $table->where('coupon_id',$this->session->coupon_id)->update($newQtyCupUsed);
-            }
-
-            $geo_zone_id = $this->zone_rate_shipping->zone_id($data['payment_country_id'], $data['payment_city']);
-            $offer = $this->offer_calculate->offer_discount($this->cart,$data['shipping_charge'],$geo_zone_id);
-            //offer all product amount discount calculate
-            $offerDiscountProduct = $offer['discount_amount'];
-            //offer all shipping amount discount calculate
-            $offerDiscountShipping = $offer['discount_shipping_amount'];
-
-            //total coupon or offer product amount discount calculate
-            $totalProductDiscount = $discCouponProduct + $offerDiscountProduct;
-
-            //total coupon or offer product shipping discount calculate
-            $totalShippingDiscount = $discCouponShipping + $offerDiscountShipping;
-
-            //maximum discount calculate
-            $finalProductDiscount =  ($this->cart->total() > $totalProductDiscount)?$totalProductDiscount:$this->cart->total();
-            //final product amount calculate
-            $finalAmo = round($this->cart->total() - $finalProductDiscount,2);
-
-            $finalShippingDiscount = null;
-            if (!empty($data['shipping_charge'])) {
-                //maximum discount calculate
-                $finalShippingDiscount = ($data['shipping_charge'] > $totalShippingDiscount)?$totalShippingDiscount:$data['shipping_charge'];
-                //final product and shipping amount calculate
-                $finalAmo =  round(($this->cart->total() + $data['shipping_charge']) - $finalShippingDiscount - $finalProductDiscount,2);
-            }
-
-            $data['payment_status'] = 'Paid';
-            $data['total'] = $this->cart->total();
-            $data['discount'] = $finalProductDiscount + $finalShippingDiscount;
-            $data['final_amount'] = $finalAmo;
-
-
-            $table = DB()->table('cc_order');
-            $table->insert($data);
-            $order_id = DB()->insertID();
-
-
-
-
-
-
-            //order cc_order_history
-            $order_status_id = get_data_by_id('order_status_id', 'cc_order_status', 'name', 'Pending');
-            $dataOrderHistory['order_id'] = $order_id;
-            $dataOrderHistory['order_status_id'] = $order_status_id;
-            $tabHistOr = DB()->table('cc_order_history');
-            $tabHistOr->insert($dataOrderHistory);
-
-
-
-
-            foreach ($this->cart->contents() as $val) {
-                $withoutBox = in_array($val['id'], $box) ? '1' : null;
-                $oldQty = get_data_by_id('quantity', 'cc_products', 'product_id', $val['id']);
-                $dataOrder['order_id'] = $order_id;
-                $dataOrder['product_id'] = $val['id'];
-                $dataOrder['price'] = $val['price'];
-                $dataOrder['quantity'] = $val['qty'];
-                $dataOrder['without_box'] = $withoutBox;
-                $dataOrder['total_price'] = $val['subtotal'];
-                $dataOrder['final_price'] = $val['subtotal'];
-                $tableOrder = DB()->table('cc_order_item');
-                $tableOrder->insert($dataOrder);
-                $order_item_id = DB()->insertID();
-
-                $newqty['quantity'] = $oldQty - $val['qty'];
-                $tablePro = DB()->table('cc_products');
-                $tablePro->where('product_id', $val['id'])->update($newqty);
-
-                foreach (get_all_data_array('cc_option') as $vl) {
-                    if (!empty($val['op_' . strtolower($vl->name)])) {
-                        $data[strtolower($vl->name)] = $val['op_' . strtolower($vl->name)];
-
-                        $table = DB()->table('cc_product_option');
-                        $option = $table->where('option_value_id', $data[strtolower($vl->name)])->where('product_id', $val['id'])->get()->getRow();
-
-                        if (!empty($option)) {
-                            $dataOptino['order_id'] = $order_id;
-                            $dataOptino['order_item_id'] = $order_item_id;
-                            $dataOptino['product_id'] = $option->product_id;
-                            $dataOptino['option_id'] = $option->option_id;
-                            $dataOptino['option_value_id'] = $option->option_value_id;
-                            $dataOptino['name'] = strtolower($vl->name);
-                            $dataOptino['value'] = get_data_by_id('name', 'cc_option_value', 'option_value_id', $option->option_value_id);
-                            $tableOption = DB()->table('cc_order_option');
-                            $tableOption->insert($dataOptino);
-                        }
-                    }
-                }
-            }
-
-
-            if (isset($this->session->cusUserId)) {
-                $tableModule = DB()->table('cc_modules');
-                $query = $tableModule->join('cc_module_settings', 'cc_module_settings.module_id = cc_modules.module_id')->where('cc_modules.module_key','point')->get()->getRow();
-                if($query->status == '1') {
-                    $oldPoint = get_data_by_id('point', 'cc_customer', 'customer_id', $this->session->cusUserId);
-                    $point = $this->cart->total() * $query->value;
-                    $restPoint = $oldPoint + $point;
-
-                    //customer point update
-                    $cusPointData['point'] = $restPoint;
-                    $tableCus = DB()->table('cc_customer');
-                    $tableCus->where('customer_id', $this->session->cusUserId)->update($cusPointData);
-
-
-                    //point history add
-                    $cusPointHistory['customer_id'] = $this->session->cusUserId;
-                    $cusPointHistory['order_id'] = $order_id;
-                    $cusPointHistory['particulars'] = 'product purchase point';
-                    $cusPointHistory['trangaction_type'] = 'Cr.';
-                    $cusPointHistory['point'] = $point;
-                    $cusPointHistory['rest_point'] = $restPoint;
-                    $tablePoint = DB()->table('cc_customer_point_history');
-                    $tablePoint->insert($cusPointHistory);
-
-                    //order point update
-                    $orPointData['total_point'] = $point;
-                    $tabOrder = DB()->table('cc_order');
-                    $tabOrder->where('order_id',$order_id)->update($orPointData);
-                }
-            }
-
-
-            DB()->transComplete();
-
-            //email send customer
-            $temMes = order_email_template($order_id);
-            $subject = 'Product order';
-            $message = $temMes;
-            email_send($data['payment_email'], $subject, $message);
-
-
-            //email send admin
-            $email = get_lebel_by_value_in_settings('email');
-            $subjectAd = 'Product order';
-            $messageAd = $temMes;
-            email_send($email, $subjectAd, $messageAd);
-
-            unset($_SESSION['coupon_discount']);
-            $this->cart->destroy();
-
-            $this->sessionDestry();
-
-
-            $this->session->setFlashdata('message', '<div class="alert-success-m alert-success alert-dismissible" role="alert">Your order has been successfully placed </div>');
-            return redirect()->to('checkout_success');
-        }
-    }
-    private function shipping_discount_calculate($charge,$shippingCode){
-        $shipping_method_id = get_data_by_id('shipping_method_id','cc_shipping_method','code',$shippingCode);
-
-        $table = DB()->table('cc_coupon_shipping');
-        $check = $table->where('coupon_id',newSession()->coupon_id)->countAllResults();
-
-        if (!empty($check)){
-            $table2 = DB()->table('cc_coupon_shipping');
-            $checkShipping = $table2->where('coupon_id',newSession()->coupon_id)->where('shipping_method_id',$shipping_method_id)->countAllResults();
-            if (!empty($checkShipping)) {
-                if (newSession()->discount_type == 'Percentage') {
-                    $dis = ($charge * newSession()->coupon_discount_shipping) / 100;
-                }else{
-                    if ($charge > newSession()->coupon_discount_shipping) {
-                        $dis = newSession()->coupon_discount_shipping;
-                    }else{
-                        $dis = $charge;
-                    }
-                }
-            }else{
-                $dis =  0;
-            }
-        }else{
-            if (newSession()->discount_type == 'Percentage') {
-                $dis = ($charge * newSession()->coupon_discount_shipping) / 100;
-            }else{
-                if ($charge > newSession()->coupon_discount_shipping) {
-                    $dis = newSession()->coupon_discount_shipping;
-                }else{
-                    $dis = $charge;
-                }
-            }
+            $data['shipping_firstname'] = $data['payment_firstname'];
+            $data['shipping_lastname'] = $data['payment_lastname'];
+            $data['shipping_phone'] = $data['payment_phone'];
+            $data['shipping_country_id'] = $data['payment_country_id'];
+            $data['shipping_city'] = $data['payment_city'];
+            $data['shipping_postcode'] = $this->session->payment_postcode;
+            $data['shipping_address_1'] = $data['payment_address_1'];
+            $data['shipping_address_2'] = $data['payment_address_2'];
         }
 
-        return $dis;
+        if ($this->session->get('isLoggedInCustomer') === true && !empty($this->session->get('cusUserId'))) {
+            $data['customer_id'] = (int) $this->session->get('cusUserId');
+        }
+
+        if (!empty($totals['coupon_applied'])) {
+            $this->checkoutService->incrementCouponUsage((int) $totals['coupon_id']);
+        }
+
+        $order_status_id = get_data_by_id('order_status_id', 'cc_order_status', 'name', 'Pending');
+
+        $data['payment_status']    = 'Paid';
+        $data['PM_transaction_id'] = $transactionId;
+        $data['status']            = $order_status_id;
+        $data['total']             = $totals['cart_total'];
+        $data['discount']          = $totals['discount'];
+        $data['final_amount']      = $totals['final_amount'];
+
+        $table = $db->table('cc_order');
+        $table->insert($data);
+        $order_id = $db->insertID();
+
+        $tabHistOr = $db->table('cc_order_history');
+        $tabHistOr->insert([
+            'order_id'        => $order_id,
+            'order_status_id' => $order_status_id,
+        ]);
+
+        try {
+            $this->checkoutService->persistOrderItemsAndStock($order_id, $this->cart, $box);
+        } catch (\RuntimeException $e) {
+            $db->transRollback();
+            return redirect()->to('checkout_failed');
+        }
+
+        if (!empty($data['customer_id'])) {
+            $this->checkoutService->awardCustomerPointsIfEnabled($order_id, $totals['cart_total'], (int) $data['customer_id']);
+        }
+
+        $db->transComplete();
+        if ($db->transStatus() === false) {
+            return redirect()->to('checkout_failed');
+        }
+
+        //email send customer
+        $temMes = order_email_template($order_id);
+        $subject = 'Product order';
+        $message = $temMes;
+        email_send($data['payment_email'], $subject, $message);
+
+        //email send admin
+        $email = get_lebel_by_value_in_settings('email');
+        $subjectAd = 'Product order';
+        $messageAd = $temMes;
+        email_send($email, $subjectAd, $messageAd);
+
+        $this->cart->destroy();
+        $this->sessionDestry();
+
+        $this->session->setFlashdata('message', '<div class="alert-success-m alert-success alert-dismissible" role="alert">Your order has been successfully placed </div>');
+        return redirect()->to('checkout_success');
     }
 
     /**
@@ -409,37 +272,38 @@ class Paypal extends BaseController
      */
     private function sessionDestry()
     {
-        unset($_SESSION['payment_firstname']);
-        unset($_SESSION['payment_lastname']);
-        unset($_SESSION['payment_phone']);
-        unset($_SESSION['payment_email']);
-        unset($_SESSION['payment_country_id']);
-        unset($_SESSION['payment_city']);
-        unset($_SESSION['payment_postcode']);
-        unset($_SESSION['payment_address_1']);
-        unset($_SESSION['payment_address_2']);
-
-        unset($_SESSION['shipping_method']);
-        unset($_SESSION['shipping_charge']);
-        unset($_SESSION['shipping_discount_charge']);
-        unset($_SESSION['payment_method']);
-
-        unset($_SESSION['store_id']);
-        unset($_SESSION['new_acc_create']);
-        unset($_SESSION['shipping_else']);
-
-
-        unset($_SESSION['shipping_firstname']);
-        unset($_SESSION['shipping_lastname']);
-        unset($_SESSION['shipping_phone']);
-        unset($_SESSION['shipping_country_id']);
-        unset($_SESSION['shipping_city']);
-        unset($_SESSION['shipping_postcode']);
-        unset($_SESSION['shipping_address_1']);
-        unset($_SESSION['shipping_address_2']);
-
-        unset($_SESSION['coupon_discount_shipping']);
-        unset($_SESSION['coupon_discount']);
-        unset($_SESSION['coupon_id']);
+        $this->session->remove([
+            'payment_firstname',
+            'payment_lastname',
+            'payment_phone',
+            'payment_email',
+            'payment_country_id',
+            'payment_city',
+            'payment_postcode',
+            'payment_address_1',
+            'payment_address_2',
+            'shipping_method',
+            'shipping_charge',
+            'shipping_discount_charge',
+            'payment_method',
+            'box',
+            'store_id',
+            'new_acc_create',
+            'shipping_else',
+            'shipping_firstname',
+            'shipping_lastname',
+            'shipping_phone',
+            'shipping_country_id',
+            'shipping_city',
+            'shipping_postcode',
+            'shipping_address_1',
+            'shipping_address_2',
+            'coupon_discount_shipping',
+            'coupon_discount',
+            'coupon_id',
+            'discount_type',
+            'paypal_token',
+            'paypal_expected_amount',
+        ]);
     }
 }
